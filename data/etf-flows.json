@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-05",
+  "updated": "2026-12-06",
   "source": "farside.co.uk",
   "flows": [
     {
@@ -68,19 +68,19 @@
     },
     {
       "date": "04 Dec 2026",
-      "IBIT": null,
+      "IBIT": -528.4,
       "FBTC": 0.0,
       "ARKB": 6.7,
       "MSBT": 3.5,
-      "total": -7.3
+      "total": -535.7
     },
     {
       "date": "Total",
-      "IBIT": 60476.0,
+      "IBIT": 59948.0,
       "FBTC": 9707.0,
       "ARKB": 806.0,
       "MSBT": 938.0,
-      "total": 49997.0
+      "total": 49469.0
     }
   ]
 }
