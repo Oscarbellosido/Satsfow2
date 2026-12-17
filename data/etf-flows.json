@@ -3,18 +3,10 @@
   "source": "farside.co.uk",
   "flows": [
     {
-      "date": "04 Dec 2026",
-      "IBIT": -528.4,
-      "FBTC": 0.0,
-      "ARKB": 6.7,
-      "MSBT": 3.5,
-      "total": -535.7
-    },
-    {
       "date": "07 Dec 2026",
       "IBIT": -119.6,
       "FBTC": 340.4,
-      "ARKB": 30.0,
+      "ARKB": null,
       "MSBT": -40.2,
       "total": 214.0
     },
@@ -22,7 +14,7 @@
       "date": "08 Dec 2026",
       "IBIT": 135.9,
       "FBTC": 298.2,
-      "ARKB": 0.0,
+      "ARKB": null,
       "MSBT": 0.0,
       "total": 418.2
     },
@@ -30,7 +22,7 @@
       "date": "09 Dec 2026",
       "IBIT": 60.9,
       "FBTC": 130.1,
-      "ARKB": 0.0,
+      "ARKB": null,
       "MSBT": 0.0,
       "total": 177.1
     },
@@ -38,7 +30,7 @@
       "date": "10 Dec 2026",
       "IBIT": 40.8,
       "FBTC": -41.2,
-      "ARKB": 0.0,
+      "ARKB": null,
       "MSBT": -7.7,
       "total": -40.8
     },
@@ -46,7 +38,7 @@
       "date": "11 Dec 2026",
       "IBIT": -75.8,
       "FBTC": -121.4,
-      "ARKB": 0.0,
+      "ARKB": null,
       "MSBT": 0.0,
       "total": -197.2
     },
@@ -56,7 +48,7 @@
       "FBTC": -115.4,
       "ARKB": null,
       "MSBT": -5.6,
-      "total": -289.0
+      "total": -293.2
     },
     {
       "date": "15 Dec 2026",
@@ -68,19 +60,27 @@
     },
     {
       "date": "16 Dec 2026",
+      "IBIT": -120.8,
+      "FBTC": -137.9,
+      "ARKB": null,
+      "MSBT": 0.0,
+      "total": -281.6
+    },
+    {
+      "date": "17 Dec 2026",
       "IBIT": null,
       "FBTC": null,
       "ARKB": null,
-      "MSBT": 0.0,
-      "total": -22.9
+      "MSBT": null,
+      "total": 0.0
     },
     {
       "date": "Total",
-      "IBIT": 59695.0,
-      "FBTC": 10087.0,
-      "ARKB": 836.0,
+      "IBIT": 59575.0,
+      "FBTC": 9949.0,
+      "ARKB": null,
       "MSBT": 884.0,
-      "total": 49478.0
+      "total": 49215.0
     }
   ]
 }
