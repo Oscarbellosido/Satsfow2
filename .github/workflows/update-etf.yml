@@ -1,9 +1,9 @@
 name: Update ETF Flows
 
+# DEPRECATED: replaced by the Cloudflare Worker (scripts/etf-worker.js).
+# farside.co.uk blocks GitHub Actions IPs (403), so the daily schedule was
+# disabled. Kept as manual-only (Actions tab -> Run workflow).
 on:
-  schedule:
-    # Every day at 20:00 UTC (farside usually has the day's data by then)
-    - cron: '0 20 * * *'
   workflow_dispatch:
 
 permissions:
