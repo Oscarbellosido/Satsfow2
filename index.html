@@ -77,7 +77,7 @@ const BUILD_TS='202603220001';
 // Logger: només mostra informacionals si DEBUG=true (activar via localStorage 'sf-debug')
 const DEBUG=localStorage.getItem('sf-debug')==='1';
 const LOG=DEBUG?console.log.bind(console):()=>{};
-const S={price:{usd:0,eur:0},change24h:0,marketCap:0,history:[],ohlc:[],mempool:null,marketData:null,miningData:null,news:[],alerts:[],days:'30',chartType:'area',chartCurrency:localStorage.getItem('sf-chart-cur')||'usd',dark:localStorage.getItem('sf-theme')!=='light',notifPerm:window.Notification?.permission||'unsupported',atmLoaded:false,leafletMap:null,lastUpdated:null,feeLevel:'hour',txSize:250,currentTab:'home',corrData:null,corrPeriod:'30',dominanceHistory:[],rainbowData:null,dominanceYearData:null,historyTA:[],ohlcW:null,lang:localStorage.getItem('sf-lang')||'es',morningAlert:JSON.parse(localStorage.getItem('sf-morning')||'null'),blockHeight:null,blocksToHalving:null,halvingPct:null,corrCached:null,
+const S={price:{usd:0,eur:0},change24h:0,marketCap:0,history:[],ohlc:[],mempool:null,marketData:null,miningData:null,news:[],alerts:[],days:'30',chartType:'area',chartCurrency:localStorage.getItem('sf-chart-cur')||'usd',dark:localStorage.getItem('sf-theme')!=='light',notifPerm:window.Notification?.permission||'unsupported',atmLoaded:false,leafletMap:null,lastUpdated:null,feeLevel:'hour',txSize:250,currentTab:'home',corrData:null,corrPeriod:'30',dominanceHistory:[],dominanceYearData:null,historyTA:[],ohlcW:null,lang:localStorage.getItem('sf-lang')||'es',morningAlert:JSON.parse(localStorage.getItem('sf-morning')||'null'),blockHeight:null,blocksToHalving:null,halvingPct:null,corrCached:null,
   // Mejora 7: seguimiento de datos obsoletos
   dataAge:{},
   // Mejora 8: control de peticiones en vuelo
@@ -101,6 +101,51 @@ try{
 // Mejora 8: throttle de APIs — previene llamadas duplicadas concurrentes
 const _fetching=new Set();
 async function _once(key,fn){if(_fetching.has(key))return;_fetching.add(key);try{await fn();}finally{_fetching.delete(key);}}
+// ── Registre central d'errors ──────────────────────────────────────────────
+// Cada fallada queda apuntada amb context i hora. Abans desapareixien a la
+// consola (o ni això, amb els catch buits) i l'usuari veia un panell buit
+// sense cap explicació. Settings → Diagnòstic ho ensenya.
+const ERRS=[];
+function logErr(ctx,e){
+  const msg=(e&&e.message)?e.message:String(e==null?'desconegut':e);
+  const reg={ctx:String(ctx).replace(/:\s*$/,''),msg,t:Date.now()};
+  S.fetchError[reg.ctx]=reg;
+  ERRS.push(reg);
+  if(ERRS.length>60)ERRS.shift();
+  console.warn('['+reg.ctx+']',msg);
+}
+// Errors dels darrers N minuts (10 per defecte), els més recents primer
+function errsRecents(minuts){
+  const tall=Date.now()-(minuts||10)*60000;
+  return ERRS.filter(x=>x.t>=tall).slice().reverse();
+}
+// ── Peticions HTTP ────────────────────────────────────────────────────────
+// Abans cada crida repetia a ma el fetch + AbortSignal.timeout + r.ok + r.json().
+// Torna null si falla, i deixa rastre al diagnostic amb el context que li dones.
+async function getJSON(url,opts){
+  const o=opts||{};
+  const ms=o.ms||8000;
+  try{
+    const r=await fetch(url,{signal:AbortSignal.timeout(ms)});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    return await r.json();
+  }catch(e){
+    if(!o.silenci)logErr(o.ctx||url.slice(0,48),e);
+    return null;
+  }
+}
+// Prova diverses fonts alhora i es queda amb la primera que respon be.
+async function getJSONFirst(urls,opts){
+  const o=opts||{};
+  const ms=o.ms||8000;
+  const res=await Promise.allSettled(urls.map(u=>fetch(u,{signal:AbortSignal.timeout(ms)})));
+  for(const r of res){
+    if(r.status!=='fulfilled'||!r.value.ok)continue;
+    try{return await r.value.json();}catch(e){/* font amb JSON trencat: provem la seguent */}
+  }
+  if(!o.silenci)logErr(o.ctx||'getJSONFirst','cap de les '+urls.length+' fonts ha respost');
+  return null;
+}
 
 /* ══════ TRADUCCIONS / TRADUCCIONES ══════ */
 const T={
@@ -157,9 +202,6 @@ const T={
     fearGreedTitle:'Miedo & Codicia', fearGreedSource:'Fuente: alternative.me · Actualización diaria',
     dominanceTitle:'Dominancia BTC', dominanceEvolution:'Evolución (sesión actual)',
     dominanceBull:'BTC dominante — mercado en acumulación', dominanceAlt:'Altcoins ganan terreno — posible alt season',
-    rainbowTitle:'Rainbow Chart', rainbowDesc:'Valoración histórica del precio de Bitcoin',
-    rainbowSignal:'Señal actual', rainbowModel:'Modelo: regresión logarítmica histórica (bloque génesis 2009)',
-    rainbowDisclaimer:'⚠️ Solo orientativo. No es consejo financiero.',
     miningTitle:'Minería', hashrate:'Hashrate', diffChange:'Cambio dificultad', nextAdjust:'Próximo ajuste', blocks:'bloques', completed:'completado',
     newsTitle:'Noticias Bitcoin', newsSentiment:'Sentimiento de noticias', sentBullish:'📈 Alcistas', sentNeutral:'➖ Neutras', sentBearish:'📉 Bajistas', sentGlobalBull:'📈 Sentimiento alcista', sentGlobalBear:'📉 Sentimiento bajista — precaución',
     mempoolTitle:'Mempool & Fees', congestion:'Congestión', congLow:'🟢 Baja', congMed:'🟡 Media', congHigh:'🟠 Alta', congVHigh:'🔴 Muy alta',
@@ -177,7 +219,6 @@ const T={
     importOk:'✅ Config importada correctamente!', importErr:'❌ Error: archivo no válido',
     domAccum:'Los datos se acumularán mientras la app está abierta...', now:'AHORA',
     alertAbove:'ha subido sobre', alertBelow:'ha bajado de', recurring:'🔄 Recurrente',
-    rb_maxSell:'Zona de venta máxima', rb_veryCostly:'Muy caro — vende', rb_fomo:'FOMO intenso', rb_costly:'Caro', rb_fair:'Precio justo', rb_cheap:'Todavía barato', rb_accum:'Acumula', rb_histOffer:'Oferta histórica', rb_maxBuy:'Compra máximo',
     cyclesTitle:'Comparador de Ciclos BTC', cyclesSubtitle:'Precio normalizado desde el halving (halving = 1x)', cyclesCurrent:'2024 (actual)', cyclesDayLabel:'Día del ciclo', cyclesMultLabel:'Multiplicador', cyclesSinceHalving:'Desde halving', cyclesHalvingPrice:'Precio halving', cyclesPosition:'Posición actual', cyclesDayOf:'Precio en día', cyclesEachCycle:'de cada ciclo', cyclesAthTitle:'Proyección ATH ciclo 2024', cyclesAthModel:'ATH proyectado (modelo histórico)', cyclesAthMult:'Multiplicador esperado', cyclesAthDate:'Fecha estimada', cyclesAthDays:'Días restantes estimados', cyclesAthPassed:'Ya pasó o muy cerca', cyclesDaysLeft:'~$1 días', cyclesAbove20:'Por encima del ciclo 2020', cyclesInLine20:'En línea con ciclo 2020', cyclesBelow20:'Por debajo del ciclo 2020', cyclesFarBelow:'Muy por debajo del histórico', cyclesDisclaimer:'⚠️ Basado en patrones históricos. Cada ciclo es diferente. No es consejo financiero.',
     globalEventsTitle:'Próximos eventos', globalEventsDesc:'Eventos macro y crypto que impactan a Bitcoin', globalPast:'Pasado', globalToday:'HOY', globalInDays:'En $1 días', globalDomTitle:'Dominancia BTC histórica', globalDomDesc:'2020 – hoy · Con marcadores de halving', globalDomNote:'Por encima del 50%: Bitcoin dominante. Por encima del 60%: mercado en acumulación / bear market altcoins.', globalMapTitle:'Mapa de adopción Bitcoin', globalMapDesc:'Estado legal por país — toca los puntos para ver detalles', globalMapSrc:'Fuentes: Library of Congress, CoinDesk, Bitcoin.org · Datos 2024-2025', globalLoadingMap:'Cargando mapa...', globalLegal:'Curso legal', globalETF:'ETF aprobados', globalRegulated:'Regulado', globalRestricted:'Restrictivo', globalBanned:'Prohibido', globalStatusLegal:'🟢 Curso Legal', globalStatusETF:'🔵 ETF Aprobados', globalStatusReg:'🟡 Regulado', globalStatusRes:'🟠 Restrictivo', globalStatusBan:'🔴 Prohibido',
     forecastWaiting:'Esperando precio...', forecastLoading:'Cargando datos...', forecastWaitHist:'Esperando historial de precio', forecastMostLikely:'MÁS PROBABLE (estimado)', forecastBullish:'📈 Alcista', forecastBase:'📊 Base', forecastBearish:'📉 Bajista', forecastBiasLabel_bull:'Alcista', forecastBiasLabel_slbull:'Lev. alcista', forecastBiasLabel_bear:'Bajista', forecastBiasLabel_slbear:'Lev. bajista', forecastBiasLabel_neutral:'Neutral',
@@ -259,9 +300,6 @@ const T={
     fearGreedTitle:'Por & Cobdícia', fearGreedSource:'Font: alternative.me · Actualització diària',
     dominanceTitle:'Dominància BTC', dominanceEvolution:'Evolució (sessió actual)',
     dominanceBull:'BTC dominant — mercat en acumulació', dominanceAlt:"Les Altcoins guanyen terreny — possible alt season",
-    rainbowTitle:'Rainbow Chart', rainbowDesc:'Valoració històrica del preu de Bitcoin',
-    rainbowSignal:'Senyal actual', rainbowModel:'Model: regressió logarítmica històrica (bloc gènesi 2009)',
-    rainbowDisclaimer:'⚠️ Només orientatiu. No és un consell financer.',
     miningTitle:'Mineria', hashrate:'Hashrate', diffChange:'Canvi dificultat', nextAdjust:'Proper ajust', blocks:'blocs', completed:'completat',
     newsTitle:'Notícies Bitcoin', newsSentiment:'Sentiment de notícies', sentBullish:'📈 Alcistes', sentNeutral:'➖ Neutres', sentBearish:'📉 Baixistes', sentGlobalBull:'📈 Sentiment alcista', sentGlobalBear:'📉 Sentiment baixista — precaució',
     mempoolTitle:'Mempool & Fees', congestion:'Congestió', congLow:'🟢 Baixa', congMed:'🟡 Mitja', congHigh:'🟠 Alta', congVHigh:'🔴 Molt alta',
@@ -279,7 +317,6 @@ const T={
     importOk:'✅ Configuració importada correctament!', importErr:'❌ Error: fitxer no vàlid',
     domAccum:"Les dades s'acumularan mentre l'app estigui oberta...", now:'ARA',
     alertAbove:'ha pujat per sobre', alertBelow:'ha baixat de', recurring:'🔄 Recurrent',
-    rb_maxSell:'Zona de venda màxima', rb_veryCostly:'Molt car — ven', rb_fomo:'FOMO intens', rb_costly:'Car', rb_fair:'Preu just', rb_cheap:'Encara barat', rb_accum:'Acumula', rb_histOffer:'Oferta històrica', rb_maxBuy:'Compra màxim',
     cyclesTitle:'Comparador de Cicles BTC', cyclesSubtitle:'Preu normalitzat des del halving (halving = 1x)', cyclesCurrent:'2024 (actual)', cyclesDayLabel:'Dia del cicle', cyclesMultLabel:'Multiplicador', cyclesSinceHalving:'Des del halving', cyclesHalvingPrice:'Preu halving', cyclesPosition:'Posició actual', cyclesDayOf:'Preu al dia', cyclesEachCycle:'de cada cicle', cyclesAthTitle:'Projecció ATH cicle 2024', cyclesAthModel:'ATH projectat (model històric)', cyclesAthMult:'Multiplicador esperat', cyclesAthDate:'Data estimada', cyclesAthDays:'Dies restants estimats', cyclesAthPassed:'Ja va passar o molt a prop', cyclesDaysLeft:'~$1 dies', cyclesAbove20:'Per sobre del cicle 2020', cyclesInLine20:'En línia amb el cicle 2020', cyclesBelow20:'Per sota del cicle 2020', cyclesFarBelow:'Molt per sota de l\'històric', cyclesDisclaimer:'⚠️ Basat en patrons històrics. Cada cicle és diferent. No és un consell financer.',
     globalEventsTitle:'Propers esdeveniments', globalEventsDesc:'Esdeveniments macro i crypto que impacten Bitcoin', globalPast:'Passat', globalToday:'AVUI', globalInDays:'En $1 dies', globalDomTitle:'Dominància BTC històrica', globalDomDesc:'2020 – avui · Amb marcadors de halving', globalDomNote:'Per sobre del 50%: Bitcoin dominant. Per sobre del 60%: mercat en acumulació / bear market altcoins.', globalMapTitle:'Mapa d\'adopció Bitcoin', globalMapDesc:'Estat legal per país — toca els punts per veure detalls', globalMapSrc:'Fonts: Library of Congress, CoinDesk, Bitcoin.org · Dades 2024-2025', globalLoadingMap:'Carregant mapa...', globalLegal:'Curs legal', globalETF:'ETF aprovats', globalRegulated:'Regulat', globalRestricted:'Restrictiu', globalBanned:'Prohibit', globalStatusLegal:'🟢 Curs Legal', globalStatusETF:'🔵 ETF Aprovats', globalStatusReg:'🟡 Regulat', globalStatusRes:'🟠 Restrictiu', globalStatusBan:'🔴 Prohibit',
     forecastWaiting:'Esperant preu...', forecastLoading:'Carregant dades...', forecastWaitHist:'Esperant historial de preu', forecastMostLikely:'MÉS PROBABLE (estimat)', forecastBullish:'📈 Alcista', forecastBase:'📊 Base', forecastBearish:'📉 Baixista', forecastBiasLabel_bull:'Alcista', forecastBiasLabel_slbull:'Lleu. alcista', forecastBiasLabel_bear:'Baixista', forecastBiasLabel_slbear:'Lleu. baixista', forecastBiasLabel_neutral:'Neutral',
@@ -350,9 +387,6 @@ const T={
     fearGreedTitle:'Fear & Greed',fearGreedSource:'Source: alternative.me · Daily update',
     dominanceTitle:'BTC Dominance',dominanceEvolution:'Evolution (current session)',
     dominanceBull:'BTC dominant — market in accumulation',dominanceAlt:'Altcoins gaining ground — possible alt season',
-    rainbowTitle:'Rainbow Chart',rainbowDesc:'Historical valuation of Bitcoin price',
-    rainbowSignal:'Current signal',rainbowModel:'Model: historical log regression (genesis block 2009)',
-    rainbowDisclaimer:'⚠️ Indicative only. Not financial advice.',
     miningTitle:'Mining',hashrate:'Hashrate',diffChange:'Difficulty change',nextAdjust:'Next adjustment',blocks:'blocks',completed:'completed',
     newsTitle:'Bitcoin News',newsSentiment:'News sentiment',sentBullish:'📈 Bullish',sentNeutral:'➖ Neutral',sentBearish:'📉 Bearish',sentGlobalBull:'📈 Bullish sentiment',sentGlobalBear:'📉 Bearish sentiment — caution',
     mempoolTitle:'Mempool & Fees',congestion:'Congestion',congLow:'🟢 Low',congMed:'🟡 Medium',congHigh:'🟠 High',congVHigh:'🔴 Very high',
@@ -370,7 +404,6 @@ const T={
     importOk:'✅ Config imported successfully!',importErr:'❌ Error: invalid file',
     domAccum:'Data will accumulate while the app is open...',now:'NOW',
     alertAbove:'has risen above',alertBelow:'has fallen below',recurring:'🔄 Recurring',
-    rb_maxSell:'Maximum sell zone',rb_veryCostly:'Very expensive — sell',rb_fomo:'Intense FOMO',rb_costly:'Expensive',rb_fair:'Fair price',rb_cheap:'Still cheap',rb_accum:'Accumulate',rb_histOffer:'Historical offer',rb_maxBuy:'Maximum buy',
     cyclesTitle:'BTC Cycles Comparator',cyclesSubtitle:'Price normalized since halving (halving = 1x)',cyclesCurrent:'2024 (current)',cyclesDayLabel:'Cycle day',cyclesMultLabel:'Multiplier',cyclesSinceHalving:'Since halving',cyclesHalvingPrice:'Halving price',cyclesPosition:'Current position',cyclesDayOf:'Price on day',cyclesEachCycle:'of each cycle',cyclesAthTitle:'2024 Cycle ATH Projection',cyclesAthModel:'Projected ATH (historical model)',cyclesAthMult:'Expected multiplier',cyclesAthDate:'Estimated date',cyclesAthDays:'Estimated days remaining',cyclesAthPassed:'Already passed or very close',cyclesDaysLeft:'~$1 days',cyclesAbove20:'Above 2020 cycle',cyclesInLine20:'In line with 2020 cycle',cyclesBelow20:'Below 2020 cycle',cyclesFarBelow:'Well below historical',cyclesDisclaimer:'⚠️ Based on historical patterns. Each cycle is different. Not financial advice.',
     globalEventsTitle:'Upcoming events',globalEventsDesc:'Macro and crypto events impacting Bitcoin',globalPast:'Past',globalToday:'TODAY',globalInDays:'In $1 days',globalDomTitle:'Historical BTC Dominance',globalDomDesc:'2020 – today · With halving markers',globalDomNote:'Above 50%: Bitcoin dominant. Above 60%: market in accumulation / altcoin bear market.',globalMapTitle:'Bitcoin Adoption Map',globalMapDesc:'Legal status by country — tap points to see details',globalMapSrc:'Sources: Library of Congress, CoinDesk, Bitcoin.org · Data 2024-2025',globalLoadingMap:'Loading map...',globalLegal:'Legal tender',globalETF:'Approved ETFs',globalRegulated:'Regulated',globalRestricted:'Restrictive',globalBanned:'Banned',globalStatusLegal:'🟢 Legal Tender',globalStatusETF:'🔵 Approved ETFs',globalStatusReg:'🟡 Regulated',globalStatusRes:'🟠 Restrictive',globalStatusBan:'🔴 Banned',
     forecastWaiting:'Waiting for price...',forecastLoading:'Loading data...',forecastWaitHist:'Waiting for price history',forecastMostLikely:'MOST LIKELY (estimated)',forecastBullish:'📈 Bullish',forecastBase:'📊 Base',forecastBearish:'📉 Bearish',forecastBiasLabel_bull:'Bullish',forecastBiasLabel_slbull:'Sl. bullish',forecastBiasLabel_bear:'Bearish',forecastBiasLabel_slbear:'Sl. bearish',forecastBiasLabel_neutral:'Neutral',
@@ -470,6 +503,36 @@ function saveMorningFromUI(){
   renderTab('alerts');
 }
 
+// Escapa text per posar-lo dins d'HTML (els missatges d'error porten URLs)
+function escHtml(s){
+  return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+// Diagnostic: que ha fallat durant la sessio. Sense aixo, una API caiguda
+// nomes es veia com un panell buit sense cap explicacio.
+function renderDiagnostic(){
+  const recents=errsRecents(30);
+  const cap=!recents.length;
+  let cos;
+  if(cap){
+    cos='<div style="font-size:11px;color:#10b981">Cap error en els darrers 30 minuts.</div>';
+  }else{
+    cos=recents.slice(0,12).map(x=>{
+      const h=new Date(x.t).toLocaleTimeString(S.lang==='en'?'en-GB':'es-ES',{hour:'2-digit',minute:'2-digit'});
+      return '<div style="font-size:11px;padding:5px 0;border-bottom:1px solid var(--border)">'
+        +'<span style="color:var(--text3)">'+h+'</span> '
+        +'<b style="color:#eab308">'+escHtml(x.ctx)+'</b><br>'
+        +'<span style="color:var(--text2)">'+escHtml(x.msg)+'</span></div>';
+    }).join('');
+  }
+  return '<div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">'
+    +'<details data-dk="diag">'
+    +'<summary style="font-size:13px;font-weight:700;cursor:pointer">🩺 Diagnóstico'
+    +(cap?'':' <span style="font-size:10px;padding:2px 7px;border-radius:999px;background:rgba(234,179,8,.15);color:#eab308;font-weight:700">'+recents.length+'</span>')
+    +'</summary>'
+    +'<div style="margin-top:10px">'+cos+'</div>'
+    +'<div style="font-size:10px;color:var(--text3);margin-top:8px">Fallos de red o de cálculo de esta sesión. Si un panel sale vacío, aquí está el motivo.</div>'
+    +'</details></div>';
+}
 function renderSettings(){
   const tr=t();
   const ma=S.morningAlert;
@@ -513,6 +576,7 @@ function renderSettings(){
     +'<button class="btn-ghost" style="flex:1;padding:10px" onclick="importConfig()">'+tr.backupImport+'</button>'
     +'</div>'
     +'<div style="font-size:10px;color:var(--text3);margin-top:6px">'+tr.backupDesc+'</div>'
+    +renderDiagnostic()
     +'</div>'
     +'</div>';
 }
@@ -557,7 +621,7 @@ function renderCurrentTab(){
 async function manualRefresh(){
   const btn=document.getElementById('refresh-btn');
   if(btn){btn.style.opacity='.4';btn.style.pointerEvents='none';}
-  try{await fetchPrice();checkAlerts();renderCurrentTab();}catch(e){console.warn('manualRefresh:',e);}
+  try{await fetchPrice();checkAlerts();renderCurrentTab();}catch(e){logErr('manualRefresh:',e);}
   finally{if(btn){btn.style.opacity='';btn.style.pointerEvents='';}}
 }
 const fmtN=(v,d=2)=>isNaN(v)?'—':Number(v).toLocaleString('en-US',{maximumFractionDigits:d});
@@ -574,12 +638,12 @@ function openDB(){return new Promise((res,rej)=>{
   r.onsuccess=e=>{if(!done){done=true;clearTimeout(tOut);res(e.target.result);}};
   r.onerror=e=>{if(!done){done=true;clearTimeout(tOut);rej(e.target.error);}};
 });}
-async function saveAlerts(){try{const db=await openDB();const tx=db.transaction('alerts','readwrite');const s=tx.objectStore('alerts');s.clear();S.alerts.forEach(a=>s.put(a));}catch{}}
+async function saveAlerts(){try{const db=await openDB();const tx=db.transaction('alerts','readwrite');const s=tx.objectStore('alerts');s.clear();S.alerts.forEach(a=>s.put(a));}catch(e){logErr('saveAlerts',e);}}
 async function loadAlertsDB(){try{const db=await openDB();const tx=db.transaction('alerts','readonly');return new Promise(res=>{const q=tx.objectStore('alerts').getAll();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>res([]);});}catch{return[];}}
 
 /* ══════ HISTORIAL DE PREDICCIONES ══════ */
 async function savePrediction(snap){
-  try{const db=await openDB();const tx=db.transaction('predictions','readwrite');tx.objectStore('predictions').put(snap);}catch(e){console.warn('savePrediction:',e);}
+  try{const db=await openDB();const tx=db.transaction('predictions','readwrite');tx.objectStore('predictions').put(snap);}catch(e){logErr('savePrediction:',e);}
 }
 async function loadPredictions(){
   try{const db=await openDB();const tx=db.transaction('predictions','readonly');return new Promise(res=>{const q=tx.objectStore('predictions').getAll();q.onsuccess=()=>res((q.result||[]).sort((a,b)=>b.ts-a.ts));q.onerror=()=>res([]);});}catch{return[];}
@@ -607,7 +671,7 @@ function clearAllPredictions(){
   });
 }
 async function deletePrediction(date){
-  try{const db=await openDB();const tx=db.transaction('predictions','readwrite');tx.objectStore('predictions').delete(date);}catch{}
+  try{const db=await openDB();const tx=db.transaction('predictions','readwrite');tx.objectStore('predictions').delete(date);}catch(e){logErr('deletePrediction',e);}
 }
 
 function buildSnapshot(){
@@ -649,12 +713,12 @@ function buildSnapshot(){
       dom:parseFloat(S.marketData?.dominance?.btc||0)||null,
       manual:false
     };
-  }catch(e){console.warn('buildSnapshot:',e);return null;}
+  }catch(e){logErr('buildSnapshot:',e);return null;}
 }
 
 async function saveSnapshotIfNeeded(manual=false){
   const snap=buildSnapshot();
-  if(!snap){console.warn('[snapshot] buildSnapshot devolvió null — precio:',S.price?.usd);return;}
+  if(!snap){logErr('snapshot','buildSnapshot ha tornat null (preu: '+(S.price?.usd||0)+')');return;}
   if(manual){
     snap.manual=true;
     snap.date=snap.date+'_m'+Date.now(); // evitar sobreescribir el auto del mismo día
@@ -678,11 +742,11 @@ async function saveSnapshotIfNeeded(manual=false){
         const keys=Object.keys(log).sort();
         if(keys.length>400)keys.slice(0,keys.length-400).forEach(k=>delete log[k]);
         localStorage.setItem('sf-pricelog',JSON.stringify(log));
-      }catch{}
+      }catch(e){logErr('pricelog',e);}
       LOG('[SatsFlow] Snapshot diario guardado:',snap.date,'BTC $'+snap.price.toLocaleString());
       if(S.currentTab==='forecast')renderTab('forecast');
     }
-  }catch(e){console.warn('autoSnapshot:',e);}
+  }catch(e){logErr('autoSnapshot:',e);}
 }
 
 // Scheduler diario a las 9:00
@@ -710,7 +774,7 @@ function scheduleDailySnapshot(){
           await saveSnapshotIfNeeded(false);
         }
       }
-    }catch(e){console.warn('checkAndSave:',e);}
+    }catch(e){logErr('checkAndSave:',e);}
   }
 
   // Al arrancar: esperar 15s para que fetchPrice y fetchOnChain terminen
@@ -1039,7 +1103,7 @@ if('serviceWorker' in navigator){
       });
 
       if('periodicSync' in reg){try{const p=await navigator.permissions.query({name:'periodic-background-sync'});if(p.state==='granted')await reg.periodicSync.register('price-check',{minInterval:15*60*1000});}catch{}}
-    }catch(e){console.warn('[SW]',e.message);}
+    }catch(e){logErr('[SW]',e.message);}
   });
 }
 function showUpdateBanner(mode){
@@ -1092,10 +1156,10 @@ async function showNotif(title,body){
       ]);
       await swReady.showNotification(title,opts);
       return;
-    }catch(e){console.warn('[Notif] SW falló:',e.message);}
+    }catch(e){logErr('[Notif] SW falló:',e.message);}
   }
   // Fallback directo (funciona en PC)
-  try{new Notification(title,opts);}catch(e){console.warn('[Notif] Fallback falló:',e);}
+  try{new Notification(title,opts);}catch(e){logErr('[Notif] Fallback falló:',e);}
 }
 function playAlertSound(){
   try{
@@ -1114,7 +1178,7 @@ function playAlertSound(){
       osc.stop(ctx.currentTime+i*0.18+0.18);
     });
     setTimeout(()=>ctx.close(),1000);
-  }catch(e){console.warn('Audio:',e);}
+  }catch(e){logErr('Audio:',e);}
 }
 const MEM='https://mempool.space/api';
 async function fetchPrice(){
@@ -1198,20 +1262,18 @@ async function fetchPrice(){
       const interval=S.days==='1'?'1h':S.days==='7'?'4h':S.days==='30'?'1d':S.days==='90'?'3d':'1w';
       const limit=S.days==='1'?'24':S.days==='7'?'42':S.days==='30'?'30':S.days==='90'?'30':'52';
       const kUrl='klines?symbol=BTCUSDT&interval='+interval+'&limit='+limit;
-      const [kBnCom, kBnVis] = await Promise.allSettled([
-        fetch('https://api.binance.com/api/v3/'+kUrl,{signal:AbortSignal.timeout(6000)}),
-        fetch('https://data-api.binance.vision/api/v3/'+kUrl,{signal:AbortSignal.timeout(6000)}),
-      ]);
-      if(kBnCom.status==='fulfilled'&&kBnCom.value.ok) klines=await kBnCom.value.json();
-      else if(kBnVis.status==='fulfilled'&&kBnVis.value.ok) klines=await kBnVis.value.json();
+      // silenci: si falla hi ha el fallback de CoinGecko just a sota
+      klines=await getJSONFirst([
+        'https://api.binance.com/api/v3/'+kUrl,
+        'https://data-api.binance.vision/api/v3/'+kUrl
+      ],{ms:6000,ctx:'klines',silenci:true});
     }catch{}
     if(!klines||!Array.isArray(klines)||klines.length===0){
       // Fallback: intentar CoinGecko para historial
       try{
         const days=S.days==='1'?1:S.days==='7'?7:S.days==='30'?30:S.days==='90'?90:365;
-        const r=await fetch('https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days='+days,{signal:AbortSignal.timeout(10000)});
-        if(r.ok){
-          const j=await r.json();
+        const j=await getJSON('https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days='+days,{ms:10000,ctx:'OHLC CoinGecko'});
+        if(j){
           if(j.prices&&j.prices.length>0){
             const prices=j.prices;
             // Generar OHLC estimado agrupando puntos consecutivos
@@ -1239,12 +1301,11 @@ async function fetchPrice(){
 
     // ── Klines TA (90 días diarios)
     try{
-      const [taCom, taVis] = await Promise.allSettled([
-        fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=90',{signal:AbortSignal.timeout(6000)}),
-        fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=90',{signal:AbortSignal.timeout(6000)}),
-      ]);
-      if(taCom.status==='fulfilled'&&taCom.value.ok) klinesTA=await taCom.value.json();
-      else if(taVis.status==='fulfilled'&&taVis.value.ok) klinesTA=await taVis.value.json();
+      // silenci: si falla hi ha el fallback de CoinGecko just a sota
+      klinesTA=await getJSONFirst([
+        'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=90',
+        'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=90'
+      ],{ms:6000,ctx:'klinesTA',silenci:true});
     }catch{}
     if(!klinesTA||klinesTA.length<30){
       try{
@@ -1306,7 +1367,7 @@ async function fetchPrice(){
     updateHeader();
 
     } // cierre del bloque klines local
-  }catch(e){S._priceFetchedAt=0;console.error('fetchPrice',e);}
+  }catch(e){S._priceFetchedAt=0;logErr('fetchPrice',e);}
 }
 async function fetchOHLC(){} // ya incluido en fetchPrice con Binance
 async function fetchMempool(){
@@ -1315,7 +1376,7 @@ async function fetchMempool(){
     const fees=await fr.json(),stats=await sr.json(),blocks=await br.json();
     const txCount=stats.count||0,last=blocks[0]||{},height=last.height||0,next=Math.ceil(height/210000)*210000;
     S.mempool={fees:{fastest:fees.fastestFee||0,halfHour:fees.halfHourFee||0,hour:fees.hourFee||0,economy:fees.economyFee||0,minimum:fees.minimumFee||1},mempool:{txCount,vsize:Math.round((stats.vsize||0)/1e6),congestion:Math.min(100,Math.round((txCount/150000)*100))},network:{height,nextHalving:next,blocksToHalving:next-height}};
-  }catch{}
+  }catch(e){logErr('mempool',e);}
 }
 async function fetchMarket(){
   try{
@@ -1323,7 +1384,7 @@ async function fetchMarket(){
     const fg=await fgR.json();
     const fng=fg.data?.[0];
     S.marketData={fearGreed:{value:parseInt(fng?.value||50),label:fng?.value_classification||'Neutral'},dominance:{btc:'—',eth:'—'},totalMcap:0};
-  }catch(e){console.error('fetchMarket',e);}
+  }catch(e){logErr('fetchMarket',e);}
   try{
     const[btcR,ethR,totR]=await Promise.all([
       fetch('https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT'),
@@ -1350,7 +1411,7 @@ async function fetchMarket(){
       S.dominanceHistory.push({ts:Date.now(),btc:parseFloat(btcPct),eth:parseFloat(ethPct)});
       if(S.dominanceHistory.length>90)S.dominanceHistory.shift();
     }
-  }catch(e){console.error('fetchMarketDom',e);}
+  }catch(e){logErr('fetchMarketDom',e);}
 }
 async function fetchMining(){
   try{
@@ -1365,7 +1426,7 @@ async function fetchMining(){
       remainingBlocks:adj.remainingBlocks||0,
       difficultyChange:adj.difficultyChange||0
     };
-  }catch(e){console.error('fetchMining',e);}
+  }catch(e){logErr('fetchMining',e);}
 }
 async function fetchETF(force=false){
   if(S.etfData&&S.etfData.isLive&&!force)return;
@@ -1388,9 +1449,8 @@ async function fetchETF(force=false){
   };
   // Intent 1: Worker propi (farside.co.uk via Cloudflare edge + KV cache)
   try{
-    const r=await fetch('https://satsfow-etf.oscarbellosido.workers.dev/',{signal:AbortSignal.timeout(6000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://satsfow-etf.oscarbellosido.workers.dev/',{ms:6000,ctx:'etf worker'});
+    if(j){
       if(j&&Array.isArray(j.days10)&&j.days10.length){
         const liveEtfs=j.etfs||FALLBACK.etfs;
         // Afegir sempre ETFs del fallback que no vinguin en les dades live (p.ex. MSBT)
@@ -1403,7 +1463,7 @@ async function fetchETF(force=false){
         return;
       }
     }
-  }catch{}
+  }catch(e){logErr('etf worker',e);}
   // Tots els intents han fallat — usar dades estimades
   if(!S.etfData)S.etfData=FALLBACK;
   if(S.currentTab==='market')renderCurrentTab();
@@ -1425,9 +1485,8 @@ function isBitcoinNews(title){
 async function tryFetchRSS(url){
   // 1. rss2json — soporta CORS con cabecera Origin (browser lo envía automáticamente)
   try{
-    const r=await fetch('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(url)+'&count=10',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(url)+'&count=10',{ms:8000,ctx:'rss proxy'});
+    if(j){
       if(j.status==='ok'&&j.items?.length>0){
         const fakeXml=j.items.map(it=>{
           const d=it.pubDate||new Date().toISOString();
@@ -1438,12 +1497,12 @@ async function tryFetchRSS(url){
         return '<rss>'+fakeXml+'</rss>';
       }
     }
-  }catch{}
+  }catch(e){logErr('rss proxy',e);}
   // 2. Fetch directo — para feeds con CORS abierto (Access-Control-Allow-Origin: *)
   try{
     const r=await fetch(url,{signal:AbortSignal.timeout(7000)});
     if(r.ok){const t=await r.text();if(t.includes('<item'))return t;}
-  }catch{}
+  }catch(e){logErr('rss directe',e);}
   return '';
 }
 function parseRSS(xml,source){
@@ -1483,7 +1542,7 @@ async function fetchNews(){
           results.push(item);
         }
       });
-    }catch(e){console.warn('feed error',feed.source,e);}
+    }catch(e){logErr('feed '+feed.source,e);}
   }
   results=results.sort((a,b)=>b.date-a.date).slice(0,15);
   if(results.length>0)S.news=results;
@@ -1702,7 +1761,7 @@ async function fetchCycleHistory(){
       S.cycleHistory=raw.map((k,i)=>({day:i,price:parseFloat(k[4])})); // close price
       S.halvingPrice2024=parseFloat(raw[0][1]); // open del día halving
     }
-  }catch{}
+  }catch(e){logErr('cycleHistory',e);}
 }
 
 function renderCyclesChart(){
@@ -2024,7 +2083,7 @@ function startPriceWS(){
       const delay=Math.min(30000,1000*Math.pow(2,_wsRetries))+Math.floor(Math.random()*500); // backoff exponencial con jitter
       setTimeout(startPriceWS,delay);
     };
-  }catch(e){console.warn('[WS]',e);}
+  }catch(e){logErr('[WS]',e);}
 }
 
 // Les pestanyes es repinten amb innerHTML sencer (també cada 60s pel refresc
@@ -2091,7 +2150,7 @@ function renderTab(tab){
     const _ui=_captureUI(el);
     try{el.innerHTML=map[tab]();_restoreUI(el,_ui);if(afterRender[tab])afterRender[tab]();}
     catch(e){
-      console.error('renderTab error ['+tab+']:',e);
+      logErr('renderTab error ['+tab+']:',e);
       el.innerHTML='<div style="padding:30px;text-align:center"><div style="font-size:32px">⚠️</div><br><b style="color:#f97316">'+t().errorLoad+'</b><br><small style="color:#999">'+e.message+'</small><br><br><button onclick="location.reload()" style="margin-top:12px;padding:10px 20px;background:#f97316;color:white;border:none;border-radius:10px;cursor:pointer">'+t().errorRetry+'</button></div>';
     }
   }
@@ -2551,7 +2610,7 @@ function renderAnalysis(){
       const sup=clusterLevels(sw.swingLows.map(p=>({price:p.price}))).filter(l=>l.price<px).sort((x,y)=>y.price-x.price)[0];
       const res=clusterLevels(sw.swingHighs.map(p=>({price:p.price}))).filter(l=>l.price>px).sort((x,y)=>x.price-y.price)[0];
       if(sup&&res){srSup=sup.price;srRes=res.price;srSupN=sup.touches;srResN=res.touches;srAuto=true;}
-    }catch(e){console.warn('SR swing:',e);}
+    }catch(e){logErr('SR swing:',e);}
   }
   const srTouch=n=>n>1?' <span style="font-size:10px;color:var(--text3)">('+n+' toques)</span>':'';
   const bbPos=a.last>a.bbU?tr.overbought:a.last<a.bbL?tr.oversold:tr.inRange;
@@ -2705,7 +2764,7 @@ async function fetchWeekly(){
       S.ohlcW=k.map(c=>({ts:c[0],open:+c[1],high:+c[2],low:+c[3],close:+c[4]}));
       try{localStorage.setItem('sf-ohlc-w',JSON.stringify({t:Date.now(),d:S.ohlcW}));}catch{}
       return S.ohlcW;
-    }catch(e){console.warn('fetchWeekly:',e.message);}
+    }catch(e){logErr('fetchWeekly:',e.message);}
   }
   // Últim recurs: reconstruir setmanes a partir de les 90 espelmes diàries (~13 setmanes)
   try{
@@ -2719,7 +2778,7 @@ async function fetchWeekly(){
       }
       S.ohlcW=Object.values(by).sort((a,b)=>a.ts-b.ts);
     }
-  }catch{}
+  }catch(e){logErr('weekly fallback',e);}
   return S.ohlcW||null;
 }
 
@@ -3130,9 +3189,8 @@ async function loadATM(){
     try{
       const delta=0.5;
       const url='https://api.btcmap.org/v2/elements?lat='+(lat-delta).toFixed(4)+'&lon='+(lng-delta).toFixed(4)+'&lat2='+(lat+delta).toFixed(4)+'&lon2='+(lng+delta).toFixed(4);
-      const r=await fetch(url,{signal:AbortSignal.timeout(12000)});
-      if(r.ok){
-        const j=await r.json();
+      const j=await getJSON(url,{ms:12000,ctx:'BTCMap'});
+      if(j){
         const items=Array.isArray(j)?j:(j?.elements||j?.data||[]);
         LOG('BTCMap raw count:',items.length);
         atms=items.filter(e=>{
@@ -3151,7 +3209,7 @@ async function loadATM(){
         }).filter(e=>e.lat!=null&&e.lng!=null);
         LOG('BTCMap filtered:',atms.length);
       }
-    }catch(err){console.warn('BTCMap:',err);}
+    }catch(err){logErr('BTCMap:',err);}
     if(atms.length===0){
       try{
         const q='[out:json][timeout:15];(node["payment:bitcoin"="yes"]('+( lat-0.5).toFixed(4)+','+(lng-0.5).toFixed(4)+','+(lat+0.5).toFixed(4)+','+(lng+0.5).toFixed(4)+');node["currency:XBT"="yes"]('+( lat-0.5).toFixed(4)+','+(lng-0.5).toFixed(4)+','+(lat+0.5).toFixed(4)+','+(lng+0.5).toFixed(4)+'););out body;';
@@ -3161,7 +3219,7 @@ async function loadATM(){
           atms=(j2.elements||[]).map(e=>({lat:e.lat,lng:e.lon,name:e.tags?.name||e.tags?.operator||'Punto Bitcoin',op:e.tags?.operator||'',type:e.tags?.amenity==='atm'?'🏧 ATM':'🏪 Comercio',lightning:e.tags?.['payment:lightning']==='yes'})).filter(e=>e.lat&&e.lng);
           LOG('Overpass results:',atms.length);
         }
-      }catch(err2){console.warn('Overpass:',err2);}
+      }catch(err2){logErr('Overpass:',err2);}
     }
     // Guardar datos para filtros (Mejora 13)
     S.atmData=atms;
@@ -3234,7 +3292,7 @@ function filterATM(type){
 function renderAlerts(){
   const tr=t();
   let settingsHTML='';
-  try{settingsHTML=renderSettings();}catch(e){console.warn('renderSettings:',e);settingsHTML='';}
+  try{settingsHTML=renderSettings();}catch(e){logErr('renderSettings:',e);settingsHTML='';}
   const perm=S.notifPerm;
   const banner=perm!=='granted'&&perm!=='unsupported'?`<div class="notif-banner"><span style="font-size:18px">🔔</span><div style="flex:1"><div style="font-size:12px;font-weight:600;color:#f97316">${tr.notifEnable}</div><div style="font-size:11px;color:var(--text3);margin-top:2px">${tr.notifEnableDesc}</div></div><button class="btn-orange" style="padding:6px 12px;font-size:12px" onclick="activateNotifs()">Activar</button></div>`:perm==='granted'?`<div class="notif-ok"><span>✅</span><div style="font-size:12px;color:#10b981">${tr.notifActive}</div></div>`:'';
   // Render alert list
@@ -3346,7 +3404,7 @@ async function fetchCorr(){
     const r=await fetch(`https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=${limit}`);
     const j=await r.json();
     btcPrices=j.map(k=>parseFloat(k[4]));
-  }catch(e){console.warn('BTC klines:',e);}
+  }catch(e){logErr('BTC klines:',e);}
 
   // 2. OR via PAXG/USDT de Binance (or tokenitzat, 24/7, sense CORS, fiable)
   let paxgPrices=[];
@@ -3355,7 +3413,7 @@ async function fetchCorr(){
     const r=await fetch(`https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=1d&limit=${limit}`);
     const j=await r.json();
     if(Array.isArray(j)&&j.length>=5) paxgPrices=j.map(k=>parseFloat(k[4]));
-  }catch(e){console.warn('PAXG klines:',e);}
+  }catch(e){logErr('PAXG klines:',e);}
 
   // 3. MSTR via Binance (MSTR ETF/token — usa proxy Yahoo com a fallback)
   const mstrUrl=`https://query1.finance.yahoo.com/v8/finance/chart/MSTR?interval=1d&range=${range}`;
@@ -3445,7 +3503,7 @@ async function fetchCorr(){
         renderTab('macroglobal');
         return;
       }
-    }catch{}
+    }catch(e){logErr('dominanceCache',e);}
     S.corrData=null;
     S.corrCached=null;
     const spxFail=!finalSpy.length, goldFail=!finalGold.length;
@@ -3808,7 +3866,7 @@ async function fetchDominanceHistory(){
     }
   }catch(e){
     S.dominanceYearData='fallback';
-    console.warn('dominanceHistory fallback',e);
+    logErr('dominanceHistory fallback',e);
   }
 }
 function renderGlobal(){
@@ -3978,7 +4036,7 @@ async function loadWorldMap(){
     svgDiv.innerHTML=svg;
     renderMapDots(W,H);
   }catch(e){
-    console.warn('World map CDN failed, using static fallback',e);
+    logErr('World map CDN failed, using static fallback',e);
     svgDiv.innerHTML=getStaticWorldSVG();
     renderMapDots(500,250);
   }
@@ -4019,9 +4077,8 @@ function getStaticWorldSVG(){
 const OC={hashrate:null,activeAddresses:null,exchangeBalance:null,nvtSignal:null,mvrv:null,openInterest:null,fundingRate:null,exchangeNetflow:null,m2:null,sopr:null,mvrvZ:null,stablecoinRatio:null,puellMultiple:null,longShortRatio:null,whales:null,dxy:null,etfFlows:null,lightning:null,rainbow:null,googleTrends:null,loaded:false};
 async function fetchOnChain(){
   try{
-    const r=await fetch('https://mempool.space/api/v1/mining/hashrate/1m',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://mempool.space/api/v1/mining/hashrate/1m',{ms:8000,ctx:'hashrate'});
+    if(j){
       const rates=j.hashrates||[];
       if(rates.length>=2){
         const last=rates[rates.length-1]?.avgHashrate||0;
@@ -4029,11 +4086,10 @@ async function fetchOnChain(){
         OC.hashrate={current:last,change30d:prev>0?((last-prev)/prev*100):0};
       }
     }
-  }catch(e){console.warn('hashrate',e);}
+  }catch(e){logErr('hashrate',e);}
   try{
-    const r=await fetch('https://api.blockchain.info/charts/n-unique-addresses?timespan=30days&format=json&cors=true',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://api.blockchain.info/charts/n-unique-addresses?timespan=30days&format=json&cors=true',{ms:8000,ctx:'addresses'});
+    if(j){
       const vals=(j.values||[]).map(v=>v.y);
       if(vals.length>=2){
         const avg=vals.slice(-7).reduce((a,b)=>a+b,0)/Math.min(7,vals.length);
@@ -4041,11 +4097,10 @@ async function fetchOnChain(){
         OC.activeAddresses={recent:Math.round(avg),avg30d:Math.round(avg30),trend:avg>avg30?'up':'down'};
       }
     }
-  }catch(e){console.warn('addresses',e);}
+  }catch(e){logErr('addresses',e);}
   try{
-    const r=await fetch('https://api.blockchain.info/charts/trade-volume?timespan=30days&format=json&cors=true',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://api.blockchain.info/charts/trade-volume?timespan=30days&format=json&cors=true',{ms:8000,ctx:'volume'});
+    if(j){
       const vals=(j.values||[]).map(v=>v.y).filter(v=>v>0);
       if(vals.length>=7){
         const recent=vals.slice(-7).reduce((a,b)=>a+b,0)/7;
@@ -4053,7 +4108,7 @@ async function fetchOnChain(){
         OC.exchangeBalance={volumeTrend:recent>older?'increasing':'decreasing',ratio:older>0?recent/older:1};
       }
     }
-  }catch(e){console.warn('volume',e);}
+  }catch(e){logErr('volume',e);}
   // ── M2 Global (proxy via FRED usando allorigins como CORS proxy)
   // Usamos M2 de EE.UU. de FRED como indicador de liquidez global
   try{
@@ -4082,7 +4137,7 @@ async function fetchOnChain(){
         };
       }
     }
-  }catch(e){console.warn('M2:',e);}
+  }catch(e){logErr('M2:',e);}
 
   // ── Open Interest + Funding Rate (Binance Futures)
   try{
@@ -4092,13 +4147,12 @@ async function fetchOnChain(){
     ]);
     if(oiRes.ok){const oj=await oiRes.json();const oiVal=parseFloat(oj.openInterest||0);OC.openInterest={value:oiVal,usd:oiVal*(S.price.usd||0),prev:OC.openInterest?.value||oiVal};}
     if(frRes.ok){const fj=await frRes.json();const fr=parseFloat(fj.lastFundingRate||0)*100;OC.fundingRate={value:fr,signal:fr>0.05?'long_heavy':fr<-0.05?'short_heavy':'neutral'};}
-  }catch(e){console.warn('OI/FR',e);}
+  }catch(e){logErr('OI/FR',e);}
 
   // ── Exchange Netflow (blockchain.info)
   try{
-    const r=await fetch('https://api.blockchain.info/charts/exchange-volume?timespan=30days&format=json&cors=true',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://api.blockchain.info/charts/exchange-volume?timespan=30days&format=json&cors=true',{ms:8000,ctx:'netflow'});
+    if(j){
       const vals=(j.values||[]).map(v=>v.y).filter(v=>v>0);
       if(vals.length>=14){
         const r7=vals.slice(-7).reduce((a,b)=>a+b,0)/7;
@@ -4107,13 +4161,12 @@ async function fetchOnChain(){
         OC.exchangeNetflow={recent7:r7,prev7:p7,trend,direction:trend>5?'inflow':trend<-5?'outflow':'neutral'};
       }
     }
-  }catch(e){console.warn('netflow',e);}
+  }catch(e){logErr('netflow',e);}
 
   // ── Long/Short Ratio (Binance Futures)
   try{
-    const r=await fetch('https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=1h&limit=1',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=1h&limit=1',{ms:8000,ctx:'L/S ratio'});
+    if(j){
       const item=Array.isArray(j)?j[0]:j;
       if(item){
         const ls=parseFloat(item.longShortRatio||1);
@@ -4123,7 +4176,7 @@ async function fetchOnChain(){
           signal:ls>1.8?'extreme_long':ls>1.3?'long_biased':ls<0.6?'extreme_short':ls<0.8?'short_biased':'neutral'};
       }
     }
-  }catch(e){console.warn('L/S ratio',e);}
+  }catch(e){logErr('L/S ratio',e);}
 
   // ── SOPR aproximado via blockchain.info (profit/loss output ratio)
   // Usamos el ratio de transacciones rentables como proxy del SOPR real
@@ -4150,7 +4203,7 @@ async function fetchOnChain(){
           signal:soprProxy<0.98?'accumulation':soprProxy>1.05?'distribution':soprProxy>1.0?'profit_taking':'near_breakeven'};
       }
     }
-  }catch(e){console.warn('SOPR',e);}
+  }catch(e){logErr('SOPR',e);}
 
   // ── MVRV-Z Score proxy (usando precio vs media histórica de S.history)
   // MVRV real requiere datos de Glassnode (de pago). Usamos una aproximación:
@@ -4165,21 +4218,20 @@ async function fetchOnChain(){
       OC.mvrvZ={value:zScore,mean,std,
         signal:zScore>2.5?'extreme_overvalued':zScore>1.5?'overvalued':zScore<-2?'extreme_undervalued':zScore<-1?'undervalued':'fair_value'};
     }
-  }catch(e){console.warn('MVRV-Z',e);}
+  }catch(e){logErr('MVRV-Z',e);}
 
   // ── Stablecoin Supply Ratio (SSR) via CoinGecko
   // SSR = Market Cap BTC / Market Cap stablecoins. Bajo SSR = mucho poder de compra disponible
   try{
-    const r=await fetch('https://api.coingecko.com/api/v3/simple/price?ids=tether,usd-coin,dai,binance-usd&vs_currencies=usd&include_market_cap=true',{signal:AbortSignal.timeout(10000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://api.coingecko.com/api/v3/simple/price?ids=tether,usd-coin,dai,binance-usd&vs_currencies=usd&include_market_cap=true',{ms:10000,ctx:'SSR'});
+    if(j){
       const stableMcap=(j.tether?.usd_market_cap||0)+(j['usd-coin']?.usd_market_cap||0)+(j.dai?.usd_market_cap||0)+(j['binance-usd']?.usd_market_cap||0);
       const btcMcap=S.price.usd*19800000; // aprox supply circulante
       const ssr=stableMcap>0?btcMcap/stableMcap:0;
       OC.stablecoinRatio={ssr,stableMcapB:stableMcap/1e9,
         signal:ssr<3?'high_buying_power':ssr<6?'moderate_buying_power':ssr<10?'neutral':'low_buying_power'};
     }
-  }catch(e){console.warn('SSR',e);}
+  }catch(e){logErr('SSR',e);}
 
   // ── Puell Multiple proxy (ingresos mineros vs media histórica)
   // Puell real = emisión diaria USD / media 365d emisión USD
@@ -4195,7 +4247,7 @@ async function fetchOnChain(){
       OC.puellMultiple={hashChange:ch,priceChange30,differential:puellProxy,
         signal:ch<-20?'miner_capitulation':ch<-5?'miner_stress':ch>20&&priceChange30<5?'miner_accumulation':ch>10?'miner_confidence':'neutral'};
     }
-  }catch(e){console.warn('Puell',e);}
+  }catch(e){logErr('Puell',e);}
 
 
   // ── DXY proxy: usamos EUR/USD como indicador inverso del dólar
@@ -4203,9 +4255,8 @@ async function fetchOnChain(){
   // Ya tenemos el precio EUR de BTC, calculamos el ratio USD/EUR implícito
   try{
     // Obtener histórico EUR/USD via exchangerate-api (gratuito, sin CORS)
-    const r=await fetch('https://open.er-api.com/v6/latest/USD',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://open.er-api.com/v6/latest/USD',{ms:8000,ctx:'DXY'});
+    if(j){
       const eurUsd=j.rates?.EUR; // cuántos EUR por 1 USD
       if(eurUsd&&eurUsd>0){
         // EUR/USD inverso = USD/EUR: más alto = dólar más fuerte
@@ -4221,20 +4272,19 @@ async function fetchOnChain(){
         OC.dxy={value:parseFloat(dxyProxy.toFixed(1)),eurUsd:impliedRate,change20d,change5d:0,trend};
       }
     }
-  }catch(e){console.warn('DXY',e);}
+  }catch(e){logErr('DXY',e);}
 
   // ── Lightning Network capacity (mempool.space, ya lo usamos)
   try{
-    const r=await fetch('https://mempool.space/api/v1/lightning/statistics/latest',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://mempool.space/api/v1/lightning/statistics/latest',{ms:8000,ctx:'Lightning'});
+    if(j){
       const capacity=j.latest?.total_capacity||0; // en satoshis
       const capacityBTC=capacity/1e8;
       const nodeCount=j.latest?.node_count||0;
       const channelCount=j.latest?.channel_count||0;
       OC.lightning={capacityBTC,nodeCount,channelCount};
     }
-  }catch(e){console.warn('Lightning',e);}
+  }catch(e){logErr('Lightning',e);}
 
   // ── Rainbow Chart position (modelo log de Blockchaincenter)
   // Calculamos la posición en el rainbow usando regresión logarítmica clásica
@@ -4259,13 +4309,12 @@ async function fetchOnChain(){
     else if(ratio<2.5){band=7;bandColor='#dc2626';bandDesc='Zona roja — Muy caro. Históricamente zona de techo de mercado.';}
     else{band=8;bandColor='#7c3aed';bandDesc='Zona morada — Máximo histórico de valoración. Euforia extrema.';}
     OC.rainbow={fairValue:Math.round(fairValue),ratio,band,bandColor,bandDesc,days:Math.round(days)};
-  }catch(e){console.warn('Rainbow',e);}
+  }catch(e){logErr('Rainbow',e);}
 
   // ── Whale Activity proxy (wallets grandes via blockchain.info)
   try{
-    const r=await fetch('https://api.blockchain.info/charts/output-volume?timespan=30days&format=json&cors=true',{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://api.blockchain.info/charts/output-volume?timespan=30days&format=json&cors=true',{ms:8000,ctx:'Whales'});
+    if(j){
       const vals=(j.values||[]).map(v=>v.y).filter(v=>v>0);
       if(vals.length>=14){
         const recent7=vals.slice(-7).reduce((a,b)=>a+b,0)/7;
@@ -4281,13 +4330,12 @@ async function fetchOnChain(){
                'Actividad de ballenas en niveles normales'};
       }
     }
-  }catch(e){console.warn('Whales',e);}
+  }catch(e){logErr('Whales',e);}
 
   // ── ETF Flows: usamos CoinGlass API (gratuita, sin key)
   try{
-    const r=await fetch('https://mecai.oscarbellosido.workers.dev/?url='+encodeURIComponent('https://open-api.coinglass.com/public/v2/indicator/btc_etf_flow_history?token='),{signal:AbortSignal.timeout(8000)});
-    if(r.ok){
-      const j=await r.json();
+    const j=await getJSON('https://mecai.oscarbellosido.workers.dev/?url='+encodeURIComponent('https://open-api.coinglass.com/public/v2/indicator/btc_etf_flow_history?token='),{ms:8000,ctx:'ETF flows'});
+    if(j){
       const data=(j.data||[]).slice(0,7); // últimos 7 días
       if(data.length>0){
         const totalFlow=data.reduce((sum,d)=>sum+(d.flow||d.netflow||0),0);
@@ -4302,8 +4350,8 @@ async function fetchOnChain(){
       const dom=parseFloat(S.marketData?.dominance?.btc||55);
       const domTrend=dom>57?'strong_inflow':dom>53?'inflow':dom<48?'outflow':'neutral';
       OC.etfFlows={totalFlow7d:null,lastDay:null,trend:domTrend,estimated:true};
-    }catch{}
-    console.warn('ETF flows',e);
+    }catch(e){logErr('etfFlows estimat',e);}
+    logErr('ETF flows',e);
   }
 
   // ── Google Trends proxy (usamos Fear&Greed como proxy + historial de precio)
@@ -4322,7 +4370,7 @@ async function fetchOnChain(){
            retailInterest>40?'Interés retail moderado. Momentum saludable sin euforia.':
            retailInterest>20?'Bajo interés retail. Mercado en fase silenciosa.':
            'Interés retail mínimo — históricamente zona de acumulación de smart money.'};
-  }catch(e){console.warn('GoogleTrends proxy',e);}
+  }catch(e){logErr('GoogleTrends proxy',e);}
 
   OC.loaded=true;
   if(S.currentTab==='cycles')renderTab('cycles');else if(S.currentTab==='forecast')renderTab('forecast');
@@ -4351,7 +4399,7 @@ async function updateForecastBias(){
     }else{
       S.forecastBias=0;
     }
-  }catch(e){console.warn('updateForecastBias:',e);S.forecastBias=0;}
+  }catch(e){logErr('updateForecastBias:',e);S.forecastBias=0;}
 }
 
 /* ══════ ML: TensorFlow.js · Ajuste adaptativo de pesos ══════ */
@@ -4391,7 +4439,7 @@ async function mlEnsureTF(){
       document.head.appendChild(s);
     });
   }
-  try{if(tf.getBackend()!=='cpu'){await tf.setBackend('cpu');await tf.ready();}}catch(e){console.warn('[ML] backend cpu:',e);}
+  try{if(tf.getBackend()!=='cpu'){await tf.setBackend('cpu');await tf.ready();}}catch(e){logErr('[ML] backend cpu:',e);}
 }
 
 // Preu real d'una data: primer el snapshot d'aquell dia (IndexedDB), després el pricelog.
@@ -4488,7 +4536,7 @@ async function mlTrain(){
     LOG('[ML] Entrenado accuracy='+ML.accuracy+'% n='+ML.samplesUsed);
     ML.training=false;
     return{accuracy:ML.accuracy,n:ML.samplesUsed};
-  }catch(e){console.error('[ML]',e);ML.training=false;ML.trained=false;ML.lastError=e.message||'error';return{error:e.message};}
+  }catch(e){logErr('[ML]',e);ML.training=false;ML.trained=false;ML.lastError=e.message||'error';return{error:e.message};}
 }
 
 async function mlInit(){
@@ -4507,7 +4555,7 @@ async function mlInit(){
     }else{
       await mlTrain();
     }
-  }catch(e){console.warn('[ML] init:',e);ML.trained=false;ML.lastError=e.message||'error';}
+  }catch(e){logErr('[ML] init:',e);ML.trained=false;ML.lastError=e.message||'error';}
 }
 
 // Quina influència real ha de tenir el ML sobre els pesos del forecast.
@@ -4541,7 +4589,7 @@ async function mlRetrainUI(){
   // dispose() abans de descartar-lo: si no, les variables del model antic segueixen
   // registrades a l'engine de tfjs i crear-ne un de nou peta amb
   // "Variable with name dense_Dense1/bias was already registered".
-  try{if(ML.model&&ML.model.dispose)ML.model.dispose();}catch(e){console.warn('[ML] dispose:',e);}
+  try{if(ML.model&&ML.model.dispose)ML.model.dispose();}catch(e){logErr('[ML] dispose:',e);}
   // training=true abans del render: evita que renderForecast dispari mlInit en paral·lel
   ML.training=true;ML.model=null;ML.trained=null;ML.lastError=null;
   mlRender();
@@ -5834,7 +5882,7 @@ function renderForecast(){
   Promise.resolve().then(()=>renderPredictionHistory()).then(histHTML=>{
     const el=document.getElementById('pred-history-container');
     if(el)el.innerHTML=histHTML;
-  }).catch(e=>console.warn('historial:',e));
+  }).catch(e=>logErr('historial:',e));
   // Qualitat del model: backtest + correcció històrica + ML, tot en una targeta.
   // Abans eren tres targetes seguides amb tres percentatges que semblaven comparables.
   S._mq={mlCard,biasFix};
@@ -5842,10 +5890,10 @@ function renderForecast(){
     S._mq.week=w;S._mq.month=m;
     const el=document.getElementById('model-quality-container');
     if(el)el.innerHTML=renderModelQuality(w,m,biasFix,mlCard);
-  }).catch(e=>console.warn('backtest:',e));
+  }).catch(e=>logErr('backtest:',e));
   return html;
   }catch(e){
-    console.error('renderForecast error:',e);
+    logErr('renderForecast error:',e);
     return'<div class="card" style="text-align:center;padding:30px">'
       +'<div style="font-size:32px">⚠️</div>'
       +'<div style="color:#f97316;font-weight:700;margin:10px 0">Error cargando Previsión</div>'
@@ -6174,7 +6222,7 @@ async function fetchBlockInfo(){
       S.halvingPct=((h%210000)/210000*100).toFixed(1);
       if(S.currentTab==='mempool')renderTab('mempool');
     }
-  }catch(e){console.warn('blockInfo:',e);}
+  }catch(e){logErr('blockInfo:',e);}
 }
 
 function renderRSIChart(){
@@ -6331,7 +6379,7 @@ async function init(){
   try{
     try{S.alerts=await loadAlertsDB();}catch(e){S.alerts=[];}
     try{renderTab('home');}catch(e){}
-    try{await fetchPrice();}catch(e){console.warn('fetchPrice:',e);}
+    try{await fetchPrice();}catch(e){logErr('fetchPrice:',e);}
     try{renderTab('home');}catch(e){}
     try{if(S.lang&&S.lang!=='es')setLang(S.lang,true);}catch(e){}
     try{if(S.morningAlert?.enabled)scheduleMorningCheck();}catch(e){}
@@ -6392,9 +6440,9 @@ async function init(){
     // Refresc del text "fa Xm" del header cada 30s (no fa fetch, només actualitza UI)
     setInterval(updateHeaderUpdated,30000);
     // Snapshot diario de predicciones
-    try{scheduleDailySnapshot();}catch(e){console.warn('scheduleDailySnapshot:',e);}
+    try{scheduleDailySnapshot();}catch(e){logErr('scheduleDailySnapshot:',e);}
   }catch(e){
-    console.error('INIT FATAL:',e);
+    logErr('INIT FATAL:',e);
     try{
       const el=document.getElementById('content');
       if(el)el.innerHTML='<div style="padding:40px;text-align:center"><div style="font-size:40px">⚠️</div><br><b style="color:#f97316">Error al iniciar SatsFlow</b><br><small style="color:#999;font-size:11px">'+e.message+'</small><br><br><button onclick="location.reload()" style="margin-top:16px;padding:12px 24px;background:#f97316;color:white;border:none;border-radius:10px;font-size:14px;cursor:pointer">🔄 Reintentar</button></div>';
