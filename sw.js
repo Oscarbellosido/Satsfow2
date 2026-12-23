@@ -23,6 +23,48 @@ const SWR_API_PATTERNS = [
 ];
 const SWR_TTL_MS = 60000;
 
+
+// Stale-while-revalidate per a l'app shell. Compara ETag (i mida com a reserva)
+// per saber si el que hi ha a la xarxa és realment una versió nova.
+async function shellFetch(request){
+  const cache = await caches.open(CACHE_VERSION);
+  const cached = await cache.match(request);
+
+  const revalidate = fetch(request).then(async response => {
+    if (response && response.ok) {
+      const changed = cached && isDifferent(cached, response);
+      await cache.put(request, response.clone());
+      if (changed) notifyClients(request.url);
+    }
+    return response;
+  }).catch(() => null);
+
+  if (cached) {
+    // No esperem la revalidació: la pàgina surt immediatament de caché.
+    revalidate;
+    return cached;
+  }
+  const fresh = await revalidate;
+  return fresh || new Response('', { status: 503, statusText: 'Offline' });
+}
+
+function isDifferent(a, b){
+  const ea = a.headers.get('etag'), eb = b.headers.get('etag');
+  if (ea && eb) return ea !== eb;
+  const la = a.headers.get('last-modified'), lb = b.headers.get('last-modified');
+  if (la && lb) return la !== lb;
+  const ca = a.headers.get('content-length'), cb = b.headers.get('content-length');
+  if (ca && cb) return ca !== cb;
+  return false; // sense manera de saber-ho: no molestem l'usuari
+}
+
+async function notifyClients(url){
+  // Només ens interessa avisar quan canvia el document, no una icona
+  if (!/\.(html?)$|\/$/.test(new URL(url).pathname)) return;
+  const cs = await self.clients.matchAll({ type: 'window' });
+  cs.forEach(c => c.postMessage({ type: 'SHELL_UPDATED' }));
+}
+
 // ─── Install: pre-cache shell ─────────────────────────────────────────────────
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -98,20 +140,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell: network-first, caché como fallback
-  event.respondWith(
-    fetch(event.request)
-      .then(response => {
-        const clone = response.clone();
-        caches.open(CACHE_VERSION).then(cache => cache.put(event.request, clone));
-        return response;
-      })
-      // Si la xarxa falla, intentar la caché. Si tampoc hi és (cache miss),
-      // retornar 503 explícit — event.respondWith(undefined) causa errors de xarxa
-      // que poden deixar l'app shell sense carregar (pantalla en blanc).
-      .catch(() => caches.match(event.request)
-        .then(r => r || new Response('', {status:503, statusText:'Offline'})))
-  );
+  // App shell: stale-while-revalidate.
+  // Abans era network-first: cada obertura de l'app esperava la descàrrega
+  // sencera de l'index.html (431 KB, ~123 KB amb gzip) abans de pintar res, i la
+  // caché només servia si la xarxa FALLAVA. Amb mala cobertura, això és tot el
+  // temps d'arrencada. Ara es serveix de caché a l'instant i es revalida al
+  // darrere; si el que arriba és diferent, s'avisa la pàgina perquè mostri el
+  // banner de nova versió que ja existeix.
+  event.respondWith(shellFetch(event.request));
 });
 
 // ─── Push: recibe notificaciones del servidor (o de periodSync) ───────────────
