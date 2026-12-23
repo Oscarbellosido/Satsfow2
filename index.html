@@ -547,7 +547,12 @@ function switchTab(tab){
     setTimeout(_inv,50);setTimeout(_inv,200);setTimeout(_inv,500);
   }
 }
-function renderCurrentTab(){renderTab(S.currentTab);}
+function renderCurrentTab(){
+  const sc=document.scrollingElement||document.documentElement;
+  const y=sc.scrollTop;
+  renderTab(S.currentTab);
+  if(y&&Math.abs(sc.scrollTop-y)>2)sc.scrollTop=y;
+}
 // #12: refresc manual — crida fetchPrice i re-renderitza amb animació al botó
 async function manualRefresh(){
   const btn=document.getElementById('refresh-btn');
@@ -1995,6 +2000,43 @@ function startPriceWS(){
   }catch(e){console.warn('[WS]',e);}
 }
 
+// Les pestanyes es repinten amb innerHTML sencer (també cada 60s pel refresc
+// automàtic), cosa que destrueix l'estat que l'usuari ha posat: desplegables
+// oberts, text escrit als camps i posició de scroll. Mesurat: el tick de 60s
+// tancava els <details> de Previsió i esborrava l'import de la calculadora DCA
+// mentre l'escrivies. Aquests dos helpers el capturen i el tornen a posar.
+function _captureUI(el){
+  if(!el)return null;
+  const st={details:{},fields:{},active:null};
+  el.querySelectorAll('details').forEach((d,i)=>{st.details[d.dataset.dk||('i'+i)]=d.open;});
+  el.querySelectorAll('input,select,textarea').forEach((f,i)=>{
+    const k=f.id||f.name||('f'+i);
+    st.fields[k]=f.type==='checkbox'||f.type==='radio'?f.checked:f.value;
+  });
+  const a=document.activeElement;
+  if(a&&el.contains(a)&&a.id)st.active={id:a.id,start:a.selectionStart,end:a.selectionEnd};
+  return st;
+}
+function _restoreUI(el,st){
+  if(!el||!st)return;
+  el.querySelectorAll('details').forEach((d,i)=>{
+    const k=d.dataset.dk||('i'+i);
+    if(st.details[k])d.open=true;
+  });
+  el.querySelectorAll('input,select,textarea').forEach((f,i)=>{
+    const k=f.id||f.name||('f'+i);
+    if(!(k in st.fields))return;
+    const v=st.fields[k];
+    if(f.type==='checkbox'||f.type==='radio')f.checked=v;
+    else if(document.activeElement!==f)f.value=v;
+  });
+  if(st.active){
+    const a=document.getElementById(st.active.id);
+    if(a&&el.contains(a)&&a.focus){
+      try{a.focus({preventScroll:true});if(st.active.start!=null&&a.setSelectionRange)a.setSelectionRange(st.active.start,st.active.end);}catch{}
+    }
+  }
+}
 function renderTab(tab){
   const el=document.getElementById('tab-'+tab);if(!el)return;
   // Skeleton map — mostra mentre carrega
@@ -2019,7 +2061,8 @@ function renderTab(tab){
       setTimeout(waitAndRender,400);
       return;
     }
-    try{el.innerHTML=map[tab]();if(afterRender[tab])afterRender[tab]();}
+    const _ui=_captureUI(el);
+    try{el.innerHTML=map[tab]();_restoreUI(el,_ui);if(afterRender[tab])afterRender[tab]();}
     catch(e){
       console.error('renderTab error ['+tab+']:',e);
       el.innerHTML='<div style="padding:30px;text-align:center"><div style="font-size:32px">⚠️</div><br><b style="color:#f97316">'+t().errorLoad+'</b><br><small style="color:#999">'+e.message+'</small><br><br><button onclick="location.reload()" style="margin-top:12px;padding:10px 20px;background:#f97316;color:white;border:none;border-radius:10px;cursor:pointer">'+t().errorRetry+'</button></div>';
