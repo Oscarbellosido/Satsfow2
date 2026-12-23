@@ -123,8 +123,44 @@ scripts/
 
 ## PWA / Service Worker
 - `sw.js` gestiona cache offline i notificacions push d'alertes de preu.
-- Quan hi ha nova versió: banner de "Nova versió disponible" amb botó d'actualització.
+- **L'app shell va en stale-while-revalidate** (`shellFetch`): es serveix de caché a
+  l'instant i es revalida en segon pla. Abans era network-first, i cada obertura
+  esperava la descàrrega sencera de l'index.html (431 KB, ~123 KB amb gzip) abans de
+  pintar res. Mesurat en local: resposta de 6 ms contra ~50 ms, i FCP de ~110 ms
+  contra ~390 ms; en mòbil la diferència és més gran perquè s'estalvia la descàrrega.
+- Quan la revalidació detecta un document diferent (ETag, o Last-Modified /
+  Content-Length com a reserva), el SW fa `postMessage({type:'SHELL_UPDATED'})` i la
+  pàgina ensenya el banner de nova versió (`showUpdateBanner`). És el que fa segur
+  servir de caché: sense aquest avís l'usuari es podria quedar en una versió vella.
+- **No hi ha metes de cache-busting**: els `no-cache/no-store`, `pragma` i `expires`
+  es van treure perquè lluitaven contra el propi service worker.
+- ⚠️ `CACHE_VERSION` a `sw.js` es puja a mà.
 
+---
+
+## Càrrega de dades i render
+
+### Què es carrega i quan (`TAB_DATA`, `ensureTabData`)
+L'arrencada carrega **només les dades de la pestanya que l'usuari està veient**. La
+resta es precarrega després, amb un sòl de 3 s, només si el navegador està ociós i
+l'app visible — i gens si `navigator.connection` diu `saveData` o 2g. En canviar de
+pestanya, `ensureTabData(tab,true)` demana el que falti i repinta quan arriba, així
+que cap pantalla depèn de la precàrrega. `_fetchOnce()` evita peticions duplicades.
+
+Abans es disparaven els fetchers de totes les pestanyes alhora: 41 peticions a 15
+hosts. Ara, en fred, són 9 peticions a 6 hosts als primers 2 segons.
+
+### Estat d'UI entre repintats (`_captureUI` / `_restoreUI`)
+Les pestanyes es repinten amb `innerHTML` sencer, també cada 60 s pel refresc
+automàtic. Això destruïa el que havia posat l'usuari: els `<details>` oberts es
+tancaven sols i el que escrivies a la calculadora DCA es perdia. `renderTab` ara
+captura abans i restaura després: estat dels desplegables (per `data-dk` si en tenen,
+si no per ordre), valors dels camps i focus amb posició del cursor; el camp enfocat
+en aquell moment no es toca. `renderCurrentTab()` conserva a més l'scroll, només en
+el repintat de la pestanya que ja mires.
+
+**Si afegeixes un `<details>` nou**, posa-li un `data-dk="alguna-clau"` perquè
+sobrevisqui encara que canviï l'ordre de les targetes.
 ---
 
 ## Tecnologies
