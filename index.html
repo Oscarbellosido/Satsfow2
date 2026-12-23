@@ -4684,6 +4684,69 @@ function renderMLCard(wTA,wOC,wMacro){
       +'</div>';
 }
 
+// ── Model de volatilitat ──────────────────────────────────────────────────
+// Desviacio tipica dels rendiments diaris dels darrers 14 dies, anualitzada.
+// Si no hi ha prou historial, la mitjana historica del BTC (~65%).
+function volatilitatRealitzada(){
+  const h=S.history||[];
+  if(h.length<8)return 0.65;
+  const px=h.slice(-Math.min(15,h.length)).map(x=>x.price);
+  const rets=[];
+  for(let i=1;i<px.length;i++){if(px[i-1]>0)rets.push(Math.log(px[i]/px[i-1]));}
+  if(rets.length<5)return 0.65;
+  const mn=rets.reduce((a,b)=>a+b,0)/rets.length;
+  const vr=rets.reduce((a,b)=>a+(b-mn)**2,0)/rets.length;
+  return Math.max(0.25,Math.min(1.50,Math.sqrt(vr*365))); // acotat a [25%,150%]
+}
+// Passa la volatilitat anualitzada a cada horitzo (regla de l arrel del temps)
+// i l ajusta segons el regim: en bull i bear el mercat es mou mes, en lateral menys.
+function volsPerHoritzo(realVol,regime){
+  const k=regime==='bull'?1.15:regime==='bear'?1.30:regime==='lateral'?0.85:1.0;
+  return{
+    volWeek:Math.max(0.03,Math.min(0.18,realVol/Math.sqrt(52)))*k,
+    volMonth:Math.max(0.08,Math.min(0.40,realVol/Math.sqrt(12)))*k,
+    vol6M:Math.max(0.20,Math.min(0.75,realVol/Math.sqrt(2)))*k,
+    volYear:Math.max(0.40,Math.min(1.20,realVol))*k
+  };
+}
+// ── Projeccio de preus d'un horitzo ───────────────────────────────────────
+// UNA sola copia de la formula. Abans n hi havia dues, calcForecast i
+// renderForecast, i havien divergit: les targetes de la pantalla ensenyaven
+// un escenari base i el con del grafic i les prediccions guardades al
+// diari en feien servir un altre (fins a un 1,6% de diferencia a 1 setmana,
+// perque el cap antic bullMult*0,9 queda per sota d 1 quan la volatilitat
+// es baixa). Qui vulgui tocar el model, el toca aqui i prou.
+function projectaHoritzo(h,price,asymBull,asymBear,biasFix){
+  const bias=h.localScore;
+  const bullMult=1+h.vol*asymBull*(1+bias*2);
+  const baseMult=(1+h.vol*0.3*bias)*(1+biasFix);
+  const bearMult=1-h.vol*asymBear*(1-bias*1.5);
+  // Minim +3%/-3% per garantir separacio visible entre escenaris
+  const bull=Math.round(price*Math.max(bullMult,1.03));
+  const bear=Math.round(price*Math.min(bearMult,0.97));
+  // Cap del base: com a molt el 65% del recorregut alcista
+  const baseCapMult=1+(bullMult-1)*0.65;
+  const minSep=Math.ceil(price*0.01); // separacio minima visible: 1% del preu
+  const baseRaw=Math.round(price*Math.max(Math.min(baseMult,baseCapMult),bearMult*1.1));
+  const base=Math.max(bear+minSep,Math.min(baseRaw,bull-minSep));
+  // Probabilitats dels tres escenaris (sumen 100)
+  const rawBull=Math.max(5,Math.round(30+bias*80));
+  const rawBear=Math.max(5,Math.round(25-bias*65));
+  const rawBase=Math.max(5,100-rawBull-rawBear);
+  const total=rawBull+rawBear+rawBase;
+  const pBull=Math.round(rawBull/total*100);
+  const pBear=Math.round(rawBear/total*100);
+  const pBase=100-pBull-pBear;
+  return{
+    bias,bull,base,bear,
+    bullPct:(bullMult-1)*100,
+    basePct:((base/price)-1)*100,
+    bearPct:(bearMult-1)*100,
+    pBull,pBase,pBear,
+    mostLikely:pBull>=pBear&&pBull>=pBase?'bull':pBase>=pBear?'base':'bear',
+    signal:bias>0.1?'COMPRAR':bias<-0.1?'VENDER':'NEUTRAL'
+  };
+}
 function calcForecast(currentPrice){
   const ta=analyze();
   const fg=S.marketData?.fearGreed?.value||50;
@@ -5194,25 +5257,8 @@ function calcForecast(currentPrice){
   // BTC en bull sube más de lo que cae; en bear cae más de lo que sube
   const asymBull = regime==='bull'?1.35:regime==='bear'?0.70:regime==='trend_up'?1.20:regime==='trend_down'?0.80:1.0;
   const asymBear = regime==='bull'?0.75:regime==='bear'?1.40:regime==='trend_up'?0.80:regime==='trend_down'?1.25:1.0;
-  // ── MEJORA 1: Volatilidad realizada dinámica (vs. valores fijos)
-  // Calcula la desviación estándar de retornos diarios de los últimos 14 días
-  let realVol=0.65; // fallback: ~65% anualizado (media histórica BTC)
-  if(S.history.length>=8){
-    const px=S.history.slice(-Math.min(15,S.history.length)).map(h=>h.price);
-    const rets=[];
-    for(let i=1;i<px.length;i++){if(px[i-1]>0)rets.push(Math.log(px[i]/px[i-1]));}
-    if(rets.length>=5){
-      const mn=rets.reduce((a,b)=>a+b,0)/rets.length;
-      const vr=rets.reduce((a,b)=>a+(b-mn)**2,0)/rets.length;
-      realVol=Math.max(0.25,Math.min(1.50,Math.sqrt(vr*365))); // anualizado, acotado [25%,150%]
-    }
-  }
-  // Convertir volatilidad anualizada a cada horizonte temporal (raíz del tiempo)
-  const volAdj=regime==='bull'?1.15:regime==='bear'?1.30:regime==='lateral'?0.85:1.0;
-  const volWeek=Math.max(0.03,Math.min(0.18,realVol/Math.sqrt(52)))*volAdj;
-  const volMonth=Math.max(0.08,Math.min(0.40,realVol/Math.sqrt(12)))*volAdj;
-  const vol6M=Math.max(0.20,Math.min(0.75,realVol/Math.sqrt(2)))*volAdj;
-  const volYear=Math.max(0.40,Math.min(1.20,realVol))*volAdj;
+  const realVol=volatilitatRealitzada();
+  const {volWeek,volMonth,vol6M,volYear}=volsPerHoritzo(realVol,regime);
   const horizons=[
     {
       label:'1 semana', days:7, icon:'📅',
@@ -5283,16 +5329,11 @@ function calcForecast(currentPrice){
 
   // Calcular precios bear/base/bull para cada horizonte (misma lógica que renderForecast)
   horizons.forEach(h=>{
-    const bias=h.localScore;
-    const bullMultA=1+h.vol*asymBull*(1+bias*2);
-    const bearMultA=1-h.vol*asymBear*(1-bias*1.5);
-    const baseMultA=(1+h.vol*0.3*bias)*(1+biasFix); // corrección histórica en base
-    h.bull=Math.round(currentPrice*Math.max(bullMultA,1.01));
-    h.bear=Math.round(currentPrice*Math.min(bearMultA,0.99));
-    const baseRawA=Math.round(currentPrice*Math.max(Math.min(baseMultA,bullMultA*0.9),bearMultA*1.1));
-    h.base=Math.max(h.bear+1,Math.min(baseRawA,h.bull-1));
-    h.mostLikely=bias>0.05?'bull':bias<-0.05?'bear':'base';
-    h.signal=bias>0.1?'COMPRAR':bias<-0.1?'VENDER':'NEUTRAL';
+    const p=projectaHoritzo(h,currentPrice,asymBull,asymBear,biasFix);
+    h.bull=p.bull;h.bear=p.bear;h.base=p.base;
+    h.bullPct=p.bullPct;h.basePct=p.basePct;h.bearPct=p.bearPct;
+    h.pBull=p.pBull;h.pBase=p.pBase;h.pBear=p.pBear;
+    h.mostLikely=p.mostLikely;h.signal=p.signal;
   });
   return{horizons,factors,netScore,taTotal,onChainTotal,macroTotal,ta,regime,regimeDesc,struct,structBias,powerLaw:calcPowerLaw(currentPrice),wTA,wOC,wMacro,asymBull,asymBear,divergenceMult,divergenceNote,realVol,biasFix,mlActive};
 }
@@ -5637,31 +5678,14 @@ function renderForecast(){
   const fmt=p=>'$'+(p>=1e6?(p/1e6).toFixed(2)+'M':p>=1000?(p/1000).toFixed(1)+'K':p.toFixed(0));
   const fmtPct=p=>(p>=0?'+':'')+p.toFixed(1)+'%';
   const horizonCards=horizons.map(h=>{
-    const bias=h.localScore;
-    const bullMult=1+h.vol*asymBull*(1+bias*2);
-    const baseMult=(1+h.vol*0.3*bias)*(1+biasFix);
-    const bearMult=1-h.vol*asymBear*(1-bias*1.5);
-    // Mínim +3%/-3% per garantir separació visible entre escenaris
-    const bullP=Math.round(price*Math.max(bullMult,1.03));
-    const bearP=Math.round(price*Math.min(bearMult,0.97));
-    // Cap del base: màxim 65% del recorregut alcista (evita bullMult*0.9<1 quan vol és baix)
-    const baseCapMult=1+(bullMult-1)*0.65;
-    const minSep=Math.ceil(price*0.01); // separació mínima visible: 1% del preu
-    const baseRaw=Math.round(price*Math.max(Math.min(baseMult,baseCapMult),bearMult*1.1));
-    const baseP=Math.max(bearP+minSep,Math.min(baseRaw,bullP-minSep));
-    const bullPct=(bullMult-1)*100;
-    const basePct=((baseP/price)-1)*100;
-    const bearPct=(bearMult-1)*100;
+    const _p=projectaHoritzo(h,price,asymBull,asymBear,biasFix);
+    const bias=_p.bias;
+    const bullP=_p.bull,bearP=_p.bear,baseP=_p.base;
+    const bullPct=_p.bullPct,basePct=_p.basePct,bearPct=_p.bearPct;
     const biasColor=bias>0.05?'#10b981':bias<-0.05?'#ef4444':'#eab308';
     const biasLabel=bias>0.1?tr.forecastBiasLabel_bull:bias>0.02?tr.forecastBiasLabel_slbull:bias<-0.1?tr.forecastBiasLabel_bear:bias<-0.02?tr.forecastBiasLabel_slbear:tr.forecastBiasLabel_neutral;
-    const rawBull=Math.max(5, Math.round(30 + bias*80));
-    const rawBear=Math.max(5, Math.round(25 - bias*65));
-    const rawBase=Math.max(5, 100-rawBull-rawBear);
-    const total=rawBull+rawBear+rawBase;
-    const pBull=Math.round(rawBull/total*100);
-    const pBear=Math.round(rawBear/total*100);
-    const pBase=100-pBull-pBear;
-    const mostLikely=pBull>=pBear&&pBull>=pBase?'bull':pBase>=pBear?'base':'bear';
+    const pBull=_p.pBull,pBear=_p.pBear,pBase=_p.pBase;
+    const mostLikely=_p.mostLikely;
     const cardBorder=(s)=>s===mostLikely?'2px solid':'1px solid';
     const cardBg=(s)=>s==='bull'?'rgba(16,185,129,.08)':s==='base'?'rgba(234,179,8,.08)':'rgba(239,68,68,.08)';
     const cardBorderColor=(s)=>s===mostLikely?(s==='bull'?'#10b981':s==='base'?'#eab308':'#ef4444'):(s==='bull'?'rgba(16,185,129,.25)':s==='base'?'rgba(234,179,8,.3)':'rgba(239,68,68,.25)');
