@@ -37,6 +37,27 @@ Tot l'estat de l'app viu en l'objecte `S` (definit a la línia ~79):
 - `S.dark` — tema fosc/clar
 - `S.alerts` — alertes de preu
 
+### Les sèries de preus (no són duplicats)
+Hi ha quatre sèries i es confonen fàcilment pel nom:
+
+| Sèrie | Què és | Per a què |
+|---|---|---|
+| `S.history` | el període que tries al gràfic (24h…1A) | gràfic d'inici |
+| `S.ohlc` | les mateixes espelmes amb noms OHLC | vista de veles |
+| `S.ohlcTA` = `S.historyTA` | **90 veles diàries fixes** | tots els indicadors |
+| `S.ohlcW` | veles setmanals | estructura de màxims i mínims |
+
+`S.ohlcTA` i `S.historyTA` **són el mateix array**: abans es construïen dues
+vegades des de les mateixes dades amb noms de camp diferents (`price`/`time`/`vol`
+contra `ts`/`open`/`high`/`low`/`close`), i la cache de `localStorage` només
+n'omplia un, de manera que en recarregar la pestanya Tècnic es quedava amb
+l'esquelet encara que les dades ja hi fossin. Ara és una sola sèrie amb tots els
+camps (clau de cache `sf-ohlc-ta2`).
+
+`S.history` i `S.ohlc` segueixen separades a posta: el camp `date` porta una
+etiqueta diferent a cadascuna (l'una depèn del període triat, l'altra sempre és
+dia/mes) i és la que fan servir els eixos dels gràfics.
+
 ---
 
 ## Fonts de dades
@@ -163,6 +184,39 @@ el repintat de la pestanya que ja mires.
 sobrevisqui encara que canviï l'ordre de les targetes.
 ---
 
+## Errors i diagnòstic
+
+Tot error passa per **`logErr(context, error)`**: el desa a `ERRS` (els últims 60)
+i a `S.fetchError[context]`, i el treu per consola. `errsRecents(minuts)` els
+retorna ordenats del més nou al més vell.
+
+**Ajustos → 🩺 Diagnóstico** (`renderDiagnostic()`, dins de la pestanya Alertes)
+ensenya els fallos dels últims 30 minuts amb hora i context. Serveix per respondre
+la pregunta "per què aquest panell surt buit": normalment és una API caiguda, no
+un error de l'app. Exemple real: `api.blockchain.info` tornant `HTTP 503` deixa
+sense dades direccions actives, volum on-chain, netflow i balenes alhora.
+
+Abans hi havia **51 `catch {}` buits** i 47 `console.warn` escampats: una API
+caiguda no deixava cap rastre visible. Els que queden buits ho són a posta (quota
+de `localStorage`, intents per font dins d'una cursa, guardes de render).
+
+## Peticions HTTP (`getJSON` / `getJSONFirst`)
+
+```js
+const j = await getJSON(url, {ms:8000, ctx:'hashrate'});      // null si falla
+const k = await getJSONFirst([urlA, urlB], {ms:6000, ctx:'klines', silenci:true});
+```
+
+`getJSON` fa el `fetch` amb `AbortSignal.timeout`, comprova `r.ok` (si no, llança
+`HTTP <codi>`), parseja el JSON i, si res falla, ho apunta amb `logErr` i torna
+`null`. `getJSONFirst` prova diverses fonts alhora i es queda amb la primera bona.
+`silenci:true` quan hi ha un fallback a continuació i la fallada no és notícia.
+
+Abans el patró `fetch` + timeout + `r.ok` + `r.json()` estava escrit a mà a 41
+llocs; ara en queden 24 (els que fan coses especials: `POST`, `text()`, proxies).
+El cas més perniciós era `if(r.ok){…}` **sense `else`**: amb un 503 no passava res
+de res i no se n'assabentava ningú.
+
 ## Tecnologies
 - HTML5 + CSS3 + JavaScript pur (sense framework ni build step)
 - Cloudflare Workers (edge functions) + KV storage
@@ -252,6 +306,23 @@ escrit a mà). Calibrat per regressió log-log sobre els extrems reals dels cicl
 exponents separats per a sostres (4,369, R² 0,988) i terres (5,660, R² 0,999): els
 terres pugen més de pressa, així que el corredor s'estreny (x3,7 avui, x2,7 el 2031).
 Els paràmetres antics (A=5,84, offset −17,01) donaven terra $14k i sostre $1,4M.
+
+### Projecció de preus (`projectaHoritzo`)
+Una sola funció calcula els escenaris bear/base/bull, els percentatges i les
+probabilitats de cada horitzó. **N'hi havia dues còpies divergides**:
+`renderForecast` tenia la bona i `calcForecast` una de vella amb el cap del base a
+`bullMult*0,9` (que queda per sota d'1 quan la volatilitat és baixa) i límits
+±1% en lloc de ±3%. Les targetes de la pantalla ensenyaven un número i **el con
+del gràfic i les prediccions desades al diari en feien servir un altre**: en una
+prova de 15.840 combinacions divergien en el 52% dels casos, amb desviacions del
+base de fins al 34% del preu, i l'escenari marcat com a més probable canviava en
+el 21%. Com que el diari és el que alimenta el backtest, l'app s'estava corregint
+contra números que mai havia ensenyat.
+
+També s'han tret de `calcForecast` el model de volatilitat
+(`volatilitatRealitzada` + `volsPerHoritzo`) i els 210 punts de puntuació macro i
+on-chain (`factorsMacro(dom, fg)`, que només llegeix `OC`/`S` i torna la nota i
+l'explicació de cada factor). La funció ha passat de 613 línies a 378.
 
 ### Pestanya Previsió
 🔮 Predicción BTC (l'única predicció) → 🧭 Evidencia: qué dicen los indicadores →

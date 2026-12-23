@@ -91,9 +91,9 @@ const S={price:{usd:0,eur:0},change24h:0,marketCap:0,history:[],ohlc:[],mempool:
 };
 // Hidratació ràpida: si tenim OHLC tècnic cachejat (<15 min), el carreguem ja per renderitzar instantàniament
 try{
-  const _cached=JSON.parse(localStorage.getItem('sf-ohlc-ta')||'null');
+  const _cached=JSON.parse(localStorage.getItem('sf-ohlc-ta2')||'null');
   if(_cached&&Array.isArray(_cached.d)&&(Date.now()-_cached.t)<900000){
-    S.ohlcTA=_cached.d;
+    S.ohlcTA=S.historyTA=_cached.d;
   }
   const _lu=parseInt(localStorage.getItem('sf-last-updated')||'0',10);
   if(_lu>0)S.lastUpdated=new Date(_lu);
@@ -1357,10 +1357,16 @@ async function fetchPrice(){
     }));
     // Historial de 90 velas diarias para análisis técnico (independiente del período del gráfico)
     if(Array.isArray(klinesTA)&&klinesTA.length>=30){
-      S.historyTA=klinesTA.map(k=>({price:parseFloat(k[4]),time:k[0],vol:parseFloat(k[5])}));
-      S.ohlcTA=klinesTA.map(k=>({ts:k[0],open:parseFloat(k[1]),high:parseFloat(k[2]),low:parseFloat(k[3]),close:parseFloat(k[4])}));
+      // Una sola serie de 90 veles diaries amb tots els camps que fan servir
+      // els indicadors (price/time/vol) i els grafics (ts/open/high/low/close).
+      // Abans eren dos arrays bessons, i la cache nomes n'omplia un.
+      const serieTA=klinesTA.map(k=>{
+        const close=parseFloat(k[4]);
+        return{ts:k[0],time:k[0],open:parseFloat(k[1]),high:parseFloat(k[2]),low:parseFloat(k[3]),close,price:close,vol:parseFloat(k[5])};
+      });
+      S.ohlcTA=S.historyTA=serieTA;
       // Cache OHLC tècnic a localStorage (TTL 15 min) — instant on reload
-      try{localStorage.setItem('sf-ohlc-ta',JSON.stringify({t:Date.now(),d:S.ohlcTA}));}catch{}
+      try{localStorage.setItem('sf-ohlc-ta2',JSON.stringify({t:Date.now(),d:S.ohlcTA}));}catch{}
     }
     S.lastUpdated=new Date();
     try{localStorage.setItem('sf-last-updated',S.lastUpdated.getTime());}catch{}
@@ -4747,6 +4753,227 @@ function projectaHoritzo(h,price,asymBull,asymBear,biasFix){
     signal:bias>0.1?'COMPRAR':bias<-0.1?'VENDER':'NEUTRAL'
   };
 }
+// ── Factors macro, de cicle i on-chain ────────────────────────────────────
+// Aquest bloc nomes puntua: no decideix res. Rep la dominancia i el Fear&Greed
+// (que calcForecast ja ha calculat) i llegeix OC i S; torna la puntuacio i la
+// explicacio de cada factor. Abans eren 210 linies seguides dins de
+// calcForecast, que per aixo passava de les 600.
+function factorsMacro(dom,fg){
+    // ── Halving: calcular dinámicamente desde fecha real
+    const halvingDate=new Date('2024-04-20').getTime();
+    const halvingMonthsAgo=Math.floor((Date.now()-halvingDate)/(30*86400000));
+    let halvingScore=halvingMonthsAgo<6?0.10:halvingMonthsAgo<12?0.20:halvingMonthsAgo<18?0.15:halvingMonthsAgo<24?0.05:halvingMonthsAgo<36?-0.02:-0.05;
+    const halvingDesc='Mes '+halvingMonthsAgo+' post-halving (abril 2024). '+(halvingMonthsAgo<18?'Históricamente el período más alcista del ciclo de 4 años.':halvingMonthsAgo<30?'Impulso post-halving moderándose.':'Fase tardía del ciclo — precaución.');
+  
+    // ── Institucional: derivado de ETF flows + dominancia (datos reales)
+    let institutionalScore=0, institutionalDesc='';
+    {
+      const etfBull=OC.etfFlows?.trend==='strong_inflow'||OC.etfFlows?.trend==='inflow';
+      const etfBear=OC.etfFlows?.trend==='strong_outflow'||OC.etfFlows?.trend==='outflow';
+      const domHigh=dom>55;
+      const mstrCorr=S.corrData?.corrBtcMstr;
+      const mstrBull=mstrCorr&&mstrCorr>0.8&&(S.corrData?.mstrChange||0)>0;
+      if(etfBull&&domHigh){institutionalScore=0.13;institutionalDesc='ETF flows positivos + alta dominancia BTC. Institucionales acumulando activamente.';}
+      else if(etfBull){institutionalScore=0.08;institutionalDesc='ETF flows positivos. Demanda institucional presente aunque dominancia moderada.';}
+      else if(etfBear&&!domHigh){institutionalScore=-0.10;institutionalDesc='ETF flows negativos + dominancia baja. Reducción de exposición institucional.';}
+      else if(etfBear){institutionalScore=-0.05;institutionalDesc='ETF flows negativos. Salidas institucionales moderadas.';}
+      else{institutionalScore=0.04;institutionalDesc='ETF flows neutrales. Acumulación institucional estable sin señal direccional clara.';}
+      if(mstrBull)institutionalScore=Math.min(0.15,institutionalScore+0.03);
+    }
+  
+    // ── Macro Fed/inflación: derivado de M2 + DXY (ya tenemos datos reales)
+    let macroScore=0, macroDesc='';
+    {
+      const m2Bull=OC.m2?.trend==='expanding';
+      const dxyWeak=OC.dxy?.trend==='weak_usd'||OC.dxy?.trend==='mild_weak';
+      const dxyStrong=OC.dxy?.trend==='strong_usd'||OC.dxy?.trend==='mild_usd';
+      if(m2Bull&&dxyWeak){macroScore=0.10;macroDesc='M2 expansivo + dólar débil. Entorno macro muy favorable para BTC.';}
+      else if(m2Bull||dxyWeak){macroScore=0.05;macroDesc='Un factor macro favorable (M2 o DXY). Entorno moderadamente positivo.';}
+      else if(dxyStrong&&!m2Bull){macroScore=-0.08;macroDesc='Dólar fuerte + M2 plana/contractiva. Entorno macro desfavorable para activos de riesgo.';}
+      else{macroScore=0.02;macroDesc='Condiciones macro neutras. Sin impulso adicional de política monetaria.';}
+    }
+    const fgScore=fg<25?0.12:fg<40?0.08:fg<55?0.02:fg<70?-0.03:-0.08;
+    const fgDesc='Fear & Greed: '+fg+'/100 — '+(fg<40?'Zona de miedo = oportunidad histórica de acumulación.':fg>70?'Codicia alta = precaución, posible corrección.':'Zona neutral.');
+    const domScore=dom>58?0.08:dom>50?0.04:dom>42?0.00:-0.04;
+    const domDesc='Dominancia BTC: '+dom.toFixed(1)+'%. '+(dom>55?'Alta dominancia: capital en Bitcoin, señal alcista para BTC.':'Altcoins compitiendo por capital.');
+    // ── Regulación: derivada de dominancia + tendencia ETF (proxy de clima regulatorio)
+    let regulationScore=0, regulationDesc='';
+    {
+      const etfOk=OC.etfFlows&&OC.etfFlows.trend!=='strong_outflow';
+      const domGrowing=dom>52;
+      if(etfOk&&domGrowing){regulationScore=0.06;regulationDesc='ETFs operando sin restricciones. Alta dominancia sugiere clima regulatorio favorable.';}
+      else if(etfOk){regulationScore=0.03;regulationDesc='ETFs activos. Marco regulatorio estable aunque con incertidumbre moderada.';}
+      else{regulationScore=-0.04;regulationDesc='Señales de presión regulatoria reflejadas en salidas de ETF y baja dominancia.';}
+    }
+  
+    // ── Riesgo sistémico: derivado de Fear&Greed + S&P correlación + DXY
+    let riskScore=0, riskDesc='';
+    {
+      const fgExtreme=fg>80||fg<15;
+      const dxyStrong=OC.dxy?.trend==='strong_usd';
+      const spFalling=S.corrData&&(S.corrData.spy||[]).length>=2&&
+        S.corrData.spy[S.corrData.spy.length-1]<S.corrData.spy[S.corrData.spy.length-Math.min(5,S.corrData.spy.length)];
+      let risk=0;
+      if(fgExtreme)risk-=0.04;
+      if(dxyStrong)risk-=0.03;
+      if(spFalling)risk-=0.03;
+      riskScore=Math.max(-0.10,risk);
+      riskDesc='Riesgo sistémico: '+(fgExtreme?'F&G extremo ':'')+(dxyStrong?'USD fuerte ':'')+(spFalling?'S&P cayendo ':'')+(risk===0?'sin señales de alerta — descuento mínimo.':'descuento aplicado.');
+    }
+    // ── M2 / Liquidez global
+    let m2Score=0, m2Desc='';
+    if(OC.m2){
+      const{change3m,change12m,trend,current,date}=OC.m2;
+      const currentT=current>=1000?(current/1000).toFixed(1)+'T':(current).toFixed(0)+'B';
+      if(trend==='expanding'&&change12m>5){
+        m2Score=0.12;
+        m2Desc='M2 EE.UU. $'+currentT+' — Expansión fuerte (+'+change12m.toFixed(1)+'% anual). Históricamente correlaciona con rally de BTC con 3-6 meses de retardo.';
+      }else if(trend==='expanding'&&change12m>2){
+        m2Score=0.07;
+        m2Desc='M2 EE.UU. $'+currentT+' — Expansión moderada (+'+change12m.toFixed(1)+'% anual, +'+change3m.toFixed(1)+'% trimestral). Liquidez favorable para Bitcoin.';
+      }else if(trend==='flat'){
+        m2Score=0.02;
+        m2Desc='M2 EE.UU. $'+currentT+' — Estancada ('+change12m.toFixed(1)+'% anual). Sin impulso adicional de liquidez. Efecto neutro sobre BTC.';
+      }else if(trend==='contracting'&&change12m>-2){
+        m2Score=-0.04;
+        m2Desc='M2 EE.UU. $'+currentT+' — Contracción leve ('+change12m.toFixed(1)+'% anual). Menos liquidez en el sistema, viento en contra para BTC.';
+      }else{
+        m2Score=-0.10;
+        m2Desc='M2 EE.UU. $'+currentT+' — Contracción significativa ('+change12m.toFixed(1)+'% anual). Históricamente precede correcciones en activos de riesgo incluyendo BTC.';
+      }
+      m2Desc+=' (datos: '+date+')';
+    }else{
+      m2Score=0.03;
+      m2Desc='M2 / Liquidez global: cargando datos de la Reserva Federal (FRED)...';
+    }
+  
+    // ── SOPR
+    let soprScore=0, soprDesc='';
+    if(OC.sopr){
+      const{value,signal,trend}=OC.sopr;
+      if(signal==='accumulation'){soprScore=0.13;soprDesc='SOPR '+value.toFixed(3)+' — Por debajo de 1. Los holders están vendiendo con pérdidas. Históricamente marca zonas de suelo y acumulación óptima.';}
+      else if(signal==='near_breakeven'&&trend==='rising'){soprScore=0.07;soprDesc='SOPR '+value.toFixed(3)+' — Cerca de 1 y subiendo. Mercado saliendo de zona de pérdidas. Señal alcista temprana.';}
+      else if(signal==='near_breakeven'){soprScore=0.02;soprDesc='SOPR '+value.toFixed(3)+' — En punto de equilibrio. Holders ni ganando ni perdiendo. Zona de indecisión.';}
+      else if(signal==='profit_taking'&&trend==='rising'){soprScore=0.04;soprDesc='SOPR '+value.toFixed(3)+' — Holders en beneficios, tendencia alcista. Mercado sano pero vigilar posible toma de beneficios.';}
+      else{soprScore=-0.08;soprDesc='SOPR '+value.toFixed(3)+' — Zona de distribución alta. Holders vendiendo con grandes ganancias. Históricamente precede correcciones.';}
+    }else{soprScore=0.02;soprDesc='SOPR: calculando desde datos blockchain...';}
+  
+    // ── MVRV-Z Score proxy
+    let mvrvScore=0, mvrvDesc='';
+    if(OC.mvrvZ){
+      const{value:z,signal}=OC.mvrvZ;
+      if(signal==='extreme_undervalued'){mvrvScore=0.15;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Precio muy por debajo de la media histórica. Zona históricamente de compra máxima (similar a suelos de 2018 y 2022).';}
+      else if(signal==='undervalued'){mvrvScore=0.09;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Infravalorado respecto al historial. Buena zona de acumulación con riesgo asimétrico favorable.';}
+      else if(signal==='fair_value'){mvrvScore=0.03;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Precio en zona de valor justo. Ni sobrecomprado ni sobrevendido. Neutral.';}
+      else if(signal==='overvalued'){mvrvScore=-0.06;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Por encima de la media histórica. Mercado caliente, reducir exposición gradualmente.';}
+      else{mvrvScore=-0.13;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Zona de euforia extrema. Históricamente los ciclos terminan aquí. Alto riesgo de corrección fuerte.';}
+    }else{mvrvScore=0.02;mvrvDesc='MVRV-Z: calculando con historial de precio disponible...';}
+  
+    // ── Stablecoin Supply Ratio (SSR)
+    let ssrScore=0, ssrDesc='';
+    if(OC.stablecoinRatio){
+      const{ssr,stableMcapB,signal}=OC.stablecoinRatio;
+      if(signal==='high_buying_power'){ssrScore=0.10;ssrDesc='SSR '+ssr.toFixed(1)+' — $'+stableMcapB.toFixed(0)+'B en stablecoins vs BTC market cap. Ratio bajo = mucho capital listo para entrar en BTC. Señal alcista estructural.';}
+      else if(signal==='moderate_buying_power'){ssrScore=0.05;ssrDesc='SSR '+ssr.toFixed(1)+' — Buena cantidad de stablecoins disponibles. Poder de compra moderado. Señal positiva.';}
+      else if(signal==='neutral'){ssrScore=0.01;ssrDesc='SSR '+ssr.toFixed(1)+' — Equilibrio entre stablecoins y market cap BTC. Sin señal clara de acumulación masiva.';}
+      else{ssrScore=-0.04;ssrDesc='SSR '+ssr.toFixed(1)+' — Pocas stablecoins relativo al market cap. Menos pólvora seca para nuevas compras. Presión limitada al alza.';}
+    }else{ssrScore=0.02;ssrDesc='SSR: cargando datos de stablecoins (USDT, USDC, DAI)...';}
+  
+    // ── Puell Multiple proxy
+    let puellScore=0, puellDesc='';
+    if(OC.puellMultiple){
+      const{signal,hashChange,priceChange30,differential}=OC.puellMultiple;
+      if(signal==='miner_capitulation'){puellScore=0.14;puellDesc='Puell proxy: capitulación minera (hashrate '+hashChange.toFixed(1)+'%). Los mineros venden a pérdidas. Históricamente uno de los mejores momentos de compra de todo el ciclo.';}
+      else if(signal==='miner_stress'){puellScore=0.07;puellDesc='Puell proxy: estrés minero (hashrate '+hashChange.toFixed(1)+'%). Presión vendedora de mineros. Suele preceder suelos.';}
+      else if(signal==='miner_accumulation'){puellScore=0.08;puellDesc='Puell proxy: mineros acumulando (hashrate +'+hashChange.toFixed(1)+'% vs precio '+priceChange30.toFixed(1)+'%). Invierten en más máquinas → confían en precio futuro.';}
+      else if(signal==='miner_confidence'){puellScore=0.05;puellDesc='Puell proxy: mineros en zona cómoda (hashrate +'+hashChange.toFixed(1)+'%). Sin presión de venta forzada. Señal positiva.';}
+      else{puellScore=0.02;puellDesc='Puell proxy: rentabilidad minera neutral. Sin señal extrema en ninguna dirección.';}
+    }else{puellScore=0.02;puellDesc='Puell Multiple: calculando con datos de hashrate...';}
+  
+    // ── Long/Short Ratio
+    let lsScore=0, lsDesc='';
+    if(OC.longShortRatio){
+      const{ratio,longPct,shortPct,signal}=OC.longShortRatio;
+      if(signal==='extreme_long'){lsScore=-0.10;lsDesc='L/S Ratio '+ratio.toFixed(2)+' ('+longPct.toFixed(1)+'% largos). Demasiados optimistas apalancados. Mercado susceptible a short squeeze y liquidaciones en cascada. Señal contraria bajista.';}
+      else if(signal==='long_biased'){lsScore=-0.04;lsDesc='L/S Ratio '+ratio.toFixed(2)+' — Mayoría larga. Sesgo alcista en futuros. Cierta precaución ante posibles liquidaciones.';}
+      else if(signal==='neutral'){lsScore=0.03;lsDesc='L/S Ratio '+ratio.toFixed(2)+' ('+longPct.toFixed(1)+'% largos / '+shortPct.toFixed(1)+'% cortos). Equilibrio saludable. Sin exceso de apalancamiento en ninguna dirección.';}
+      else if(signal==='short_biased'){lsScore=0.06;lsDesc='L/S Ratio '+ratio.toFixed(2)+' — Mayoría corta. Mercado pesimista apalancado. Señal contraria alcista: posible short squeeze.';}
+      else{lsScore=0.11;lsDesc='L/S Ratio '+ratio.toFixed(2)+' ('+shortPct.toFixed(1)+'% cortos). Pesimismo extremo en futuros. Históricamente precede rallies fuertes por cierre masivo de cortos.';}
+    }else{lsScore=0.01;lsDesc='Long/Short Ratio: cargando desde Binance Futures...';}
+  
+    // ── DXY (dólar fuerte = BTC baja, correlación inversa)
+    let dxyScore=0,dxyDesc='';
+    if(OC.dxy){
+      const{value,change20d,trend}=OC.dxy;
+      if(trend==='strong_usd'){dxyScore=-0.10;dxyDesc='DXY '+value.toFixed(1)+' — Dólar muy fuerte ('+change20d.toFixed(1)+'% en 20 días). Históricamente presión bajista sobre BTC y activos de riesgo.';}
+      else if(trend==='mild_usd'){dxyScore=-0.05;dxyDesc='DXY '+value.toFixed(1)+' — Dólar fortaleciéndose levemente. Viento en contra moderado para BTC.';}
+      else if(trend==='flat'){dxyScore=0.02;dxyDesc='DXY '+value.toFixed(1)+' — Dólar estable. Sin presión cambiaria sobre BTC.';}
+      else if(trend==='mild_weak'){dxyScore=0.06;dxyDesc='DXY '+value.toFixed(1)+' — Dólar debilitándose. Favorable para activos alternativos como BTC.';}
+      else{dxyScore=0.11;dxyDesc='DXY '+value.toFixed(1)+' — Dólar muy débil ('+change20d.toFixed(1)+'% en 20 días). Históricamente impulso alcista fuerte para BTC.';}
+    }else{dxyScore=0;dxyDesc='DXY: cargando datos del índice del dólar...';}
+  
+    // ── Lightning Network (adopción real de Bitcoin como medio de pago)
+    let lightningScore=0,lightningDesc='';
+    if(OC.lightning){
+      const{capacityBTC,nodeCount,channelCount}=OC.lightning;
+      if(capacityBTC>6000){lightningScore=0.06;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC de capacidad, '+nodeCount.toLocaleString()+' nodos. Red madura con adopción sólida.';}
+      else if(capacityBTC>4000){lightningScore=0.04;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC, '+nodeCount.toLocaleString()+' nodos. Crecimiento sostenido de la red de pagos.';}
+      else if(capacityBTC>2000){lightningScore=0.02;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC. Red en crecimiento moderado.';}
+      else{lightningScore=0.01;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC. Red aún en fase inicial de adopción.';}
+    }else{lightningScore=0.02;lightningDesc='Lightning Network: cargando datos de mempool.space...';}
+  
+    // ── Rainbow Chart position
+    let rainbowScore=0,rainbowDesc='';
+    if(OC.rainbow){
+      const{ratio,band,bandDesc,fairValue}=OC.rainbow;
+      rainbowDesc='Rainbow Chart — Fair value histórico: $'+fairValue.toLocaleString()+' ('+ratio.toFixed(2)+'x). '+bandDesc;
+      if(band<=2){rainbowScore=0.15;}
+      else if(band===3){rainbowScore=0.09;}
+      else if(band===4){rainbowScore=0.04;}
+      else if(band===5){rainbowScore=-0.02;}
+      else if(band===6){rainbowScore=-0.08;}
+      else if(band===7){rainbowScore=-0.13;}
+      else{rainbowScore=-0.18;}
+    }else{rainbowScore=0;rainbowDesc='Rainbow Chart: calculando posición histórica...';}
+  
+    // ── Whale Activity
+    let whaleScore=0,whaleDesc='';
+    if(OC.whales){
+      const{signal,volumeChange,desc}=OC.whales;
+      whaleDesc='Ballenas: '+desc+' (volumen on-chain '+volumeChange.toFixed(1)+'% vs semana anterior).';
+      if(signal==='accumulation'){whaleScore=0.12;}
+      else if(signal==='high_activity'){whaleScore=-0.06;}
+      else if(signal==='low_activity'){whaleScore=0.03;}
+      else{whaleScore=0.01;}
+    }else{whaleScore=0.02;whaleDesc='Whale activity: cargando datos on-chain de grandes wallets...';}
+  
+    // ── ETF Flows
+    let etfScore=0,etfDesc='';
+    if(OC.etfFlows){
+      const{trend,totalFlow7d,estimated}=OC.etfFlows;
+      const flowStr=totalFlow7d!=null?'$'+Math.abs(totalFlow7d).toFixed(0)+'M':'estimado';
+      const est=estimated?' (estimado por dominancia)':'';
+      if(trend==='strong_inflow'){etfScore=0.13;etfDesc='ETF Bitcoin: entrada fuerte de capital institucional ('+flowStr+' 7 días'+est+'). BlackRock/Fidelity comprando activamente.';}
+      else if(trend==='inflow'){etfScore=0.07;etfDesc='ETF Bitcoin: flujo positivo ('+flowStr+' 7 días'+est+'). Demanda institucional sostenida.';}
+      else if(trend==='neutral'){etfScore=0.02;etfDesc='ETF Bitcoin: flujos equilibrados'+est+'. Sin señal direccional clara.';}
+      else if(trend==='outflow'){etfScore=-0.07;etfDesc='ETF Bitcoin: salidas de capital ('+flowStr+' 7 días'+est+'). Reducción de exposición institucional.';}
+      else{etfScore=-0.12;etfDesc='ETF Bitcoin: salidas fuertes ('+flowStr+' 7 días'+est+'). Venta institucional relevante.';}
+    }else{etfScore=0.03;etfDesc='ETF Flows: cargando datos de flujos institucionales...';}
+  
+    // ── Google Trends / Interés Retail proxy
+    let trendsScore=0,trendsDesc='';
+    if(OC.googleTrends){
+      const{retailInterest,signal,desc}=OC.googleTrends;
+      trendsDesc='Interés retail: '+retailInterest+'/100 — '+desc;
+      if(signal==='fomo_extreme'){trendsScore=-0.12;}       // FOMO = techo
+      else if(signal==='fomo_high'){trendsScore=-0.06;}
+      else if(signal==='moderate'){trendsScore=0.03;}
+      else if(signal==='low_interest'){trendsScore=0.07;}
+      else{trendsScore=0.12;}  // nadie habla de BTC = fondo
+    }else{trendsScore=0.02;trendsDesc='Interés retail: calculando proxy...';}
+  
+  return{halvingScore,halvingDesc,institutionalScore,macroScore,fgScore,fgDesc,domScore,domDesc,regulationScore,riskScore,m2Score,soprScore,mvrvScore,ssrScore,puellScore,lsScore,dxyScore,lightningScore,rainbowScore,whaleScore,etfScore,trendsScore,institutionalDesc,macroDesc,regulationDesc,riskDesc,m2Desc,soprDesc,mvrvDesc,ssrDesc,puellDesc,lsDesc,dxyDesc,lightningDesc,rainbowDesc,whaleDesc,etfDesc,trendsDesc};
+}
 function calcForecast(currentPrice){
   const ta=analyze();
   const fg=S.marketData?.fearGreed?.value||50;
@@ -4928,219 +5155,7 @@ function calcForecast(currentPrice){
     else if(spCorr<0.3&&goldCorr>0.5){corrScore=0.04;corrDesc='BTC desacoplado del S&P500. Correlando más con oro (r='+goldCorr.toFixed(2)+') — comportamiento reserva de valor.';}
     else{corrScore=0.01;corrDesc='Correlaciones mixtas (S&P r='+spCorr.toFixed(2)+', Oro r='+goldCorr.toFixed(2)+'). Sin señal clara.';}
   } else { corrScore=0.01; corrDesc='Correlación S&P/Oro: visita la pestaña Correlación para cargar estos datos.'; }
-  // ── Halving: calcular dinámicamente desde fecha real
-  const halvingDate=new Date('2024-04-20').getTime();
-  const halvingMonthsAgo=Math.floor((Date.now()-halvingDate)/(30*86400000));
-  let halvingScore=halvingMonthsAgo<6?0.10:halvingMonthsAgo<12?0.20:halvingMonthsAgo<18?0.15:halvingMonthsAgo<24?0.05:halvingMonthsAgo<36?-0.02:-0.05;
-  const halvingDesc='Mes '+halvingMonthsAgo+' post-halving (abril 2024). '+(halvingMonthsAgo<18?'Históricamente el período más alcista del ciclo de 4 años.':halvingMonthsAgo<30?'Impulso post-halving moderándose.':'Fase tardía del ciclo — precaución.');
-
-  // ── Institucional: derivado de ETF flows + dominancia (datos reales)
-  let institutionalScore=0, institutionalDesc='';
-  {
-    const etfBull=OC.etfFlows?.trend==='strong_inflow'||OC.etfFlows?.trend==='inflow';
-    const etfBear=OC.etfFlows?.trend==='strong_outflow'||OC.etfFlows?.trend==='outflow';
-    const domHigh=dom>55;
-    const mstrCorr=S.corrData?.corrBtcMstr;
-    const mstrBull=mstrCorr&&mstrCorr>0.8&&(S.corrData?.mstrChange||0)>0;
-    if(etfBull&&domHigh){institutionalScore=0.13;institutionalDesc='ETF flows positivos + alta dominancia BTC. Institucionales acumulando activamente.';}
-    else if(etfBull){institutionalScore=0.08;institutionalDesc='ETF flows positivos. Demanda institucional presente aunque dominancia moderada.';}
-    else if(etfBear&&!domHigh){institutionalScore=-0.10;institutionalDesc='ETF flows negativos + dominancia baja. Reducción de exposición institucional.';}
-    else if(etfBear){institutionalScore=-0.05;institutionalDesc='ETF flows negativos. Salidas institucionales moderadas.';}
-    else{institutionalScore=0.04;institutionalDesc='ETF flows neutrales. Acumulación institucional estable sin señal direccional clara.';}
-    if(mstrBull)institutionalScore=Math.min(0.15,institutionalScore+0.03);
-  }
-
-  // ── Macro Fed/inflación: derivado de M2 + DXY (ya tenemos datos reales)
-  let macroScore=0, macroDesc='';
-  {
-    const m2Bull=OC.m2?.trend==='expanding';
-    const dxyWeak=OC.dxy?.trend==='weak_usd'||OC.dxy?.trend==='mild_weak';
-    const dxyStrong=OC.dxy?.trend==='strong_usd'||OC.dxy?.trend==='mild_usd';
-    if(m2Bull&&dxyWeak){macroScore=0.10;macroDesc='M2 expansivo + dólar débil. Entorno macro muy favorable para BTC.';}
-    else if(m2Bull||dxyWeak){macroScore=0.05;macroDesc='Un factor macro favorable (M2 o DXY). Entorno moderadamente positivo.';}
-    else if(dxyStrong&&!m2Bull){macroScore=-0.08;macroDesc='Dólar fuerte + M2 plana/contractiva. Entorno macro desfavorable para activos de riesgo.';}
-    else{macroScore=0.02;macroDesc='Condiciones macro neutras. Sin impulso adicional de política monetaria.';}
-  }
-  const fgScore=fg<25?0.12:fg<40?0.08:fg<55?0.02:fg<70?-0.03:-0.08;
-  const fgDesc='Fear & Greed: '+fg+'/100 — '+(fg<40?'Zona de miedo = oportunidad histórica de acumulación.':fg>70?'Codicia alta = precaución, posible corrección.':'Zona neutral.');
-  const domScore=dom>58?0.08:dom>50?0.04:dom>42?0.00:-0.04;
-  const domDesc='Dominancia BTC: '+dom.toFixed(1)+'%. '+(dom>55?'Alta dominancia: capital en Bitcoin, señal alcista para BTC.':'Altcoins compitiendo por capital.');
-  // ── Regulación: derivada de dominancia + tendencia ETF (proxy de clima regulatorio)
-  let regulationScore=0, regulationDesc='';
-  {
-    const etfOk=OC.etfFlows&&OC.etfFlows.trend!=='strong_outflow';
-    const domGrowing=dom>52;
-    if(etfOk&&domGrowing){regulationScore=0.06;regulationDesc='ETFs operando sin restricciones. Alta dominancia sugiere clima regulatorio favorable.';}
-    else if(etfOk){regulationScore=0.03;regulationDesc='ETFs activos. Marco regulatorio estable aunque con incertidumbre moderada.';}
-    else{regulationScore=-0.04;regulationDesc='Señales de presión regulatoria reflejadas en salidas de ETF y baja dominancia.';}
-  }
-
-  // ── Riesgo sistémico: derivado de Fear&Greed + S&P correlación + DXY
-  let riskScore=0, riskDesc='';
-  {
-    const fgExtreme=fg>80||fg<15;
-    const dxyStrong=OC.dxy?.trend==='strong_usd';
-    const spFalling=S.corrData&&(S.corrData.spy||[]).length>=2&&
-      S.corrData.spy[S.corrData.spy.length-1]<S.corrData.spy[S.corrData.spy.length-Math.min(5,S.corrData.spy.length)];
-    let risk=0;
-    if(fgExtreme)risk-=0.04;
-    if(dxyStrong)risk-=0.03;
-    if(spFalling)risk-=0.03;
-    riskScore=Math.max(-0.10,risk);
-    riskDesc='Riesgo sistémico: '+(fgExtreme?'F&G extremo ':'')+(dxyStrong?'USD fuerte ':'')+(spFalling?'S&P cayendo ':'')+(risk===0?'sin señales de alerta — descuento mínimo.':'descuento aplicado.');
-  }
-  // ── M2 / Liquidez global
-  let m2Score=0, m2Desc='';
-  if(OC.m2){
-    const{change3m,change12m,trend,current,date}=OC.m2;
-    const currentT=current>=1000?(current/1000).toFixed(1)+'T':(current).toFixed(0)+'B';
-    if(trend==='expanding'&&change12m>5){
-      m2Score=0.12;
-      m2Desc='M2 EE.UU. $'+currentT+' — Expansión fuerte (+'+change12m.toFixed(1)+'% anual). Históricamente correlaciona con rally de BTC con 3-6 meses de retardo.';
-    }else if(trend==='expanding'&&change12m>2){
-      m2Score=0.07;
-      m2Desc='M2 EE.UU. $'+currentT+' — Expansión moderada (+'+change12m.toFixed(1)+'% anual, +'+change3m.toFixed(1)+'% trimestral). Liquidez favorable para Bitcoin.';
-    }else if(trend==='flat'){
-      m2Score=0.02;
-      m2Desc='M2 EE.UU. $'+currentT+' — Estancada ('+change12m.toFixed(1)+'% anual). Sin impulso adicional de liquidez. Efecto neutro sobre BTC.';
-    }else if(trend==='contracting'&&change12m>-2){
-      m2Score=-0.04;
-      m2Desc='M2 EE.UU. $'+currentT+' — Contracción leve ('+change12m.toFixed(1)+'% anual). Menos liquidez en el sistema, viento en contra para BTC.';
-    }else{
-      m2Score=-0.10;
-      m2Desc='M2 EE.UU. $'+currentT+' — Contracción significativa ('+change12m.toFixed(1)+'% anual). Históricamente precede correcciones en activos de riesgo incluyendo BTC.';
-    }
-    m2Desc+=' (datos: '+date+')';
-  }else{
-    m2Score=0.03;
-    m2Desc='M2 / Liquidez global: cargando datos de la Reserva Federal (FRED)...';
-  }
-
-  // ── SOPR
-  let soprScore=0, soprDesc='';
-  if(OC.sopr){
-    const{value,signal,trend}=OC.sopr;
-    if(signal==='accumulation'){soprScore=0.13;soprDesc='SOPR '+value.toFixed(3)+' — Por debajo de 1. Los holders están vendiendo con pérdidas. Históricamente marca zonas de suelo y acumulación óptima.';}
-    else if(signal==='near_breakeven'&&trend==='rising'){soprScore=0.07;soprDesc='SOPR '+value.toFixed(3)+' — Cerca de 1 y subiendo. Mercado saliendo de zona de pérdidas. Señal alcista temprana.';}
-    else if(signal==='near_breakeven'){soprScore=0.02;soprDesc='SOPR '+value.toFixed(3)+' — En punto de equilibrio. Holders ni ganando ni perdiendo. Zona de indecisión.';}
-    else if(signal==='profit_taking'&&trend==='rising'){soprScore=0.04;soprDesc='SOPR '+value.toFixed(3)+' — Holders en beneficios, tendencia alcista. Mercado sano pero vigilar posible toma de beneficios.';}
-    else{soprScore=-0.08;soprDesc='SOPR '+value.toFixed(3)+' — Zona de distribución alta. Holders vendiendo con grandes ganancias. Históricamente precede correcciones.';}
-  }else{soprScore=0.02;soprDesc='SOPR: calculando desde datos blockchain...';}
-
-  // ── MVRV-Z Score proxy
-  let mvrvScore=0, mvrvDesc='';
-  if(OC.mvrvZ){
-    const{value:z,signal}=OC.mvrvZ;
-    if(signal==='extreme_undervalued'){mvrvScore=0.15;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Precio muy por debajo de la media histórica. Zona históricamente de compra máxima (similar a suelos de 2018 y 2022).';}
-    else if(signal==='undervalued'){mvrvScore=0.09;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Infravalorado respecto al historial. Buena zona de acumulación con riesgo asimétrico favorable.';}
-    else if(signal==='fair_value'){mvrvScore=0.03;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Precio en zona de valor justo. Ni sobrecomprado ni sobrevendido. Neutral.';}
-    else if(signal==='overvalued'){mvrvScore=-0.06;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Por encima de la media histórica. Mercado caliente, reducir exposición gradualmente.';}
-    else{mvrvScore=-0.13;mvrvDesc='MVRV-Z Score '+z.toFixed(2)+' — Zona de euforia extrema. Históricamente los ciclos terminan aquí. Alto riesgo de corrección fuerte.';}
-  }else{mvrvScore=0.02;mvrvDesc='MVRV-Z: calculando con historial de precio disponible...';}
-
-  // ── Stablecoin Supply Ratio (SSR)
-  let ssrScore=0, ssrDesc='';
-  if(OC.stablecoinRatio){
-    const{ssr,stableMcapB,signal}=OC.stablecoinRatio;
-    if(signal==='high_buying_power'){ssrScore=0.10;ssrDesc='SSR '+ssr.toFixed(1)+' — $'+stableMcapB.toFixed(0)+'B en stablecoins vs BTC market cap. Ratio bajo = mucho capital listo para entrar en BTC. Señal alcista estructural.';}
-    else if(signal==='moderate_buying_power'){ssrScore=0.05;ssrDesc='SSR '+ssr.toFixed(1)+' — Buena cantidad de stablecoins disponibles. Poder de compra moderado. Señal positiva.';}
-    else if(signal==='neutral'){ssrScore=0.01;ssrDesc='SSR '+ssr.toFixed(1)+' — Equilibrio entre stablecoins y market cap BTC. Sin señal clara de acumulación masiva.';}
-    else{ssrScore=-0.04;ssrDesc='SSR '+ssr.toFixed(1)+' — Pocas stablecoins relativo al market cap. Menos pólvora seca para nuevas compras. Presión limitada al alza.';}
-  }else{ssrScore=0.02;ssrDesc='SSR: cargando datos de stablecoins (USDT, USDC, DAI)...';}
-
-  // ── Puell Multiple proxy
-  let puellScore=0, puellDesc='';
-  if(OC.puellMultiple){
-    const{signal,hashChange,priceChange30,differential}=OC.puellMultiple;
-    if(signal==='miner_capitulation'){puellScore=0.14;puellDesc='Puell proxy: capitulación minera (hashrate '+hashChange.toFixed(1)+'%). Los mineros venden a pérdidas. Históricamente uno de los mejores momentos de compra de todo el ciclo.';}
-    else if(signal==='miner_stress'){puellScore=0.07;puellDesc='Puell proxy: estrés minero (hashrate '+hashChange.toFixed(1)+'%). Presión vendedora de mineros. Suele preceder suelos.';}
-    else if(signal==='miner_accumulation'){puellScore=0.08;puellDesc='Puell proxy: mineros acumulando (hashrate +'+hashChange.toFixed(1)+'% vs precio '+priceChange30.toFixed(1)+'%). Invierten en más máquinas → confían en precio futuro.';}
-    else if(signal==='miner_confidence'){puellScore=0.05;puellDesc='Puell proxy: mineros en zona cómoda (hashrate +'+hashChange.toFixed(1)+'%). Sin presión de venta forzada. Señal positiva.';}
-    else{puellScore=0.02;puellDesc='Puell proxy: rentabilidad minera neutral. Sin señal extrema en ninguna dirección.';}
-  }else{puellScore=0.02;puellDesc='Puell Multiple: calculando con datos de hashrate...';}
-
-  // ── Long/Short Ratio
-  let lsScore=0, lsDesc='';
-  if(OC.longShortRatio){
-    const{ratio,longPct,shortPct,signal}=OC.longShortRatio;
-    if(signal==='extreme_long'){lsScore=-0.10;lsDesc='L/S Ratio '+ratio.toFixed(2)+' ('+longPct.toFixed(1)+'% largos). Demasiados optimistas apalancados. Mercado susceptible a short squeeze y liquidaciones en cascada. Señal contraria bajista.';}
-    else if(signal==='long_biased'){lsScore=-0.04;lsDesc='L/S Ratio '+ratio.toFixed(2)+' — Mayoría larga. Sesgo alcista en futuros. Cierta precaución ante posibles liquidaciones.';}
-    else if(signal==='neutral'){lsScore=0.03;lsDesc='L/S Ratio '+ratio.toFixed(2)+' ('+longPct.toFixed(1)+'% largos / '+shortPct.toFixed(1)+'% cortos). Equilibrio saludable. Sin exceso de apalancamiento en ninguna dirección.';}
-    else if(signal==='short_biased'){lsScore=0.06;lsDesc='L/S Ratio '+ratio.toFixed(2)+' — Mayoría corta. Mercado pesimista apalancado. Señal contraria alcista: posible short squeeze.';}
-    else{lsScore=0.11;lsDesc='L/S Ratio '+ratio.toFixed(2)+' ('+shortPct.toFixed(1)+'% cortos). Pesimismo extremo en futuros. Históricamente precede rallies fuertes por cierre masivo de cortos.';}
-  }else{lsScore=0.01;lsDesc='Long/Short Ratio: cargando desde Binance Futures...';}
-
-  // ── DXY (dólar fuerte = BTC baja, correlación inversa)
-  let dxyScore=0,dxyDesc='';
-  if(OC.dxy){
-    const{value,change20d,trend}=OC.dxy;
-    if(trend==='strong_usd'){dxyScore=-0.10;dxyDesc='DXY '+value.toFixed(1)+' — Dólar muy fuerte ('+change20d.toFixed(1)+'% en 20 días). Históricamente presión bajista sobre BTC y activos de riesgo.';}
-    else if(trend==='mild_usd'){dxyScore=-0.05;dxyDesc='DXY '+value.toFixed(1)+' — Dólar fortaleciéndose levemente. Viento en contra moderado para BTC.';}
-    else if(trend==='flat'){dxyScore=0.02;dxyDesc='DXY '+value.toFixed(1)+' — Dólar estable. Sin presión cambiaria sobre BTC.';}
-    else if(trend==='mild_weak'){dxyScore=0.06;dxyDesc='DXY '+value.toFixed(1)+' — Dólar debilitándose. Favorable para activos alternativos como BTC.';}
-    else{dxyScore=0.11;dxyDesc='DXY '+value.toFixed(1)+' — Dólar muy débil ('+change20d.toFixed(1)+'% en 20 días). Históricamente impulso alcista fuerte para BTC.';}
-  }else{dxyScore=0;dxyDesc='DXY: cargando datos del índice del dólar...';}
-
-  // ── Lightning Network (adopción real de Bitcoin como medio de pago)
-  let lightningScore=0,lightningDesc='';
-  if(OC.lightning){
-    const{capacityBTC,nodeCount,channelCount}=OC.lightning;
-    if(capacityBTC>6000){lightningScore=0.06;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC de capacidad, '+nodeCount.toLocaleString()+' nodos. Red madura con adopción sólida.';}
-    else if(capacityBTC>4000){lightningScore=0.04;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC, '+nodeCount.toLocaleString()+' nodos. Crecimiento sostenido de la red de pagos.';}
-    else if(capacityBTC>2000){lightningScore=0.02;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC. Red en crecimiento moderado.';}
-    else{lightningScore=0.01;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC. Red aún en fase inicial de adopción.';}
-  }else{lightningScore=0.02;lightningDesc='Lightning Network: cargando datos de mempool.space...';}
-
-  // ── Rainbow Chart position
-  let rainbowScore=0,rainbowDesc='';
-  if(OC.rainbow){
-    const{ratio,band,bandDesc,fairValue}=OC.rainbow;
-    rainbowDesc='Rainbow Chart — Fair value histórico: $'+fairValue.toLocaleString()+' ('+ratio.toFixed(2)+'x). '+bandDesc;
-    if(band<=2){rainbowScore=0.15;}
-    else if(band===3){rainbowScore=0.09;}
-    else if(band===4){rainbowScore=0.04;}
-    else if(band===5){rainbowScore=-0.02;}
-    else if(band===6){rainbowScore=-0.08;}
-    else if(band===7){rainbowScore=-0.13;}
-    else{rainbowScore=-0.18;}
-  }else{rainbowScore=0;rainbowDesc='Rainbow Chart: calculando posición histórica...';}
-
-  // ── Whale Activity
-  let whaleScore=0,whaleDesc='';
-  if(OC.whales){
-    const{signal,volumeChange,desc}=OC.whales;
-    whaleDesc='Ballenas: '+desc+' (volumen on-chain '+volumeChange.toFixed(1)+'% vs semana anterior).';
-    if(signal==='accumulation'){whaleScore=0.12;}
-    else if(signal==='high_activity'){whaleScore=-0.06;}
-    else if(signal==='low_activity'){whaleScore=0.03;}
-    else{whaleScore=0.01;}
-  }else{whaleScore=0.02;whaleDesc='Whale activity: cargando datos on-chain de grandes wallets...';}
-
-  // ── ETF Flows
-  let etfScore=0,etfDesc='';
-  if(OC.etfFlows){
-    const{trend,totalFlow7d,estimated}=OC.etfFlows;
-    const flowStr=totalFlow7d!=null?'$'+Math.abs(totalFlow7d).toFixed(0)+'M':'estimado';
-    const est=estimated?' (estimado por dominancia)':'';
-    if(trend==='strong_inflow'){etfScore=0.13;etfDesc='ETF Bitcoin: entrada fuerte de capital institucional ('+flowStr+' 7 días'+est+'). BlackRock/Fidelity comprando activamente.';}
-    else if(trend==='inflow'){etfScore=0.07;etfDesc='ETF Bitcoin: flujo positivo ('+flowStr+' 7 días'+est+'). Demanda institucional sostenida.';}
-    else if(trend==='neutral'){etfScore=0.02;etfDesc='ETF Bitcoin: flujos equilibrados'+est+'. Sin señal direccional clara.';}
-    else if(trend==='outflow'){etfScore=-0.07;etfDesc='ETF Bitcoin: salidas de capital ('+flowStr+' 7 días'+est+'). Reducción de exposición institucional.';}
-    else{etfScore=-0.12;etfDesc='ETF Bitcoin: salidas fuertes ('+flowStr+' 7 días'+est+'). Venta institucional relevante.';}
-  }else{etfScore=0.03;etfDesc='ETF Flows: cargando datos de flujos institucionales...';}
-
-  // ── Google Trends / Interés Retail proxy
-  let trendsScore=0,trendsDesc='';
-  if(OC.googleTrends){
-    const{retailInterest,signal,desc}=OC.googleTrends;
-    trendsDesc='Interés retail: '+retailInterest+'/100 — '+desc;
-    if(signal==='fomo_extreme'){trendsScore=-0.12;}       // FOMO = techo
-    else if(signal==='fomo_high'){trendsScore=-0.06;}
-    else if(signal==='moderate'){trendsScore=0.03;}
-    else if(signal==='low_interest'){trendsScore=0.07;}
-    else{trendsScore=0.12;}  // nadie habla de BTC = fondo
-  }else{trendsScore=0.02;trendsDesc='Interés retail: calculando proxy...';}
-
+  const{halvingScore,halvingDesc,institutionalScore,macroScore,fgScore,fgDesc,domScore,domDesc,regulationScore,riskScore,m2Score,soprScore,mvrvScore,ssrScore,puellScore,lsScore,dxyScore,lightningScore,rainbowScore,whaleScore,etfScore,trendsScore,institutionalDesc,macroDesc,regulationDesc,riskDesc,m2Desc,soprDesc,mvrvDesc,ssrDesc,puellDesc,lsDesc,dxyDesc,lightningDesc,rainbowDesc,whaleDesc,etfDesc,trendsDesc}=factorsMacro(dom,fg);
   // ── Valoració estructural: posició dins el corredor Power Law ──
   // Abans això era un Stock-to-Flow que interpolava cap a un objectiu de cicle de
   // 300.000 USD escrit a mà. Ara fa servir l'únic model de valoració de l'app.
