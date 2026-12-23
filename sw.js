@@ -1,6 +1,6 @@
 // ─── SatsFlow Service Worker ─────────────────────────────────────────────────
 // Versión del caché — cambia este número para forzar actualización
-const CACHE_VERSION = 'Satsfow2-v82';
+const CACHE_VERSION = 'Satsfow2-v83';
 const CACHE_API     = 'Satsfow2-api-v1';
 const CACHE_ASSETS  = [
   './',

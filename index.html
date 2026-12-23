@@ -4080,7 +4080,7 @@ function getStaticWorldSVG(){
     +'<path d="M409,147 L430,146 L453,150 L461,160 L455,172 L439,173 L414,170 L408,164 L416,158 L408,152 L409,147Z" fill="#1e3a5f" stroke="#2d5a8e" stroke-width="0.5"/>'
     +'</svg>';
 }
-const OC={hashrate:null,activeAddresses:null,exchangeBalance:null,nvtSignal:null,mvrv:null,openInterest:null,fundingRate:null,exchangeNetflow:null,m2:null,sopr:null,mvrvZ:null,stablecoinRatio:null,puellMultiple:null,longShortRatio:null,whales:null,dxy:null,etfFlows:null,lightning:null,rainbow:null,googleTrends:null,loaded:false};
+const OC={hashrate:null,activeAddresses:null,exchangeBalance:null,nvtSignal:null,mvrv:null,openInterest:null,fundingRate:null,exchangeNetflow:null,m2:null,sopr:null,mvrvZ:null,stablecoinRatio:null,puellMultiple:null,longShortRatio:null,whales:null,dxy:null,etfFlows:null,lightning:null,googleTrends:null,loaded:false};
 async function fetchOnChain(){
   try{
     const j=await getJSON('https://mempool.space/api/v1/mining/hashrate/1m',{ms:8000,ctx:'hashrate'});
@@ -4292,30 +4292,7 @@ async function fetchOnChain(){
     }
   }catch(e){logErr('Lightning',e);}
 
-  // ── Rainbow Chart position (modelo log de Blockchaincenter)
-  // Calculamos la posición en el rainbow usando regresión logarítmica clásica
-  // ln(price) = a * ln(days_since_genesis) + b
-  try{
-    const genesis=new Date('2009-01-03').getTime();
-    const days=(Date.now()-genesis)/(86400000);
-    const lnDays=Math.log(days);
-    // Parámetros de la regresión histórica del Rainbow Chart
-    const a=5.84;const b=-17.01;
-    const fairValue=Math.exp(a*lnDays+b);
-    const currentP=S.price.usd||0;if(!currentP){OC.rainbow=null;throw new Error('no price');}
-    const ratio=currentP/fairValue;
-    // Bandas del rainbow (multiplicadores del fair value)
-    let band,bandColor,bandDesc;
-    if(ratio<0.5){band=1;bandColor='#1d4ed8';bandDesc='Zona azul — Infravalorado extremo. Precio de acumulación máxima histórica.';}
-    else if(ratio<0.7){band=2;bandColor='#2563eb';bandDesc='Zona azul-verde — Muy barato históricamente. Oportunidad de compra fuerte.';}
-    else if(ratio<0.9){band=3;bandColor='#16a34a';bandDesc='Zona verde — Precio justo-bajo. Zona de acumulación saludable.';}
-    else if(ratio<1.1){band=4;bandColor='#65a30d';bandDesc='Zona verde-amarilla — Precio razonable. Cerca del fair value histórico.';}
-    else if(ratio<1.4){band=5;bandColor='#ca8a04';bandDesc='Zona amarilla — Precio elevado. Zona HODL, precaución para nuevas compras.';}
-    else if(ratio<1.8){band=6;bandColor='#ea580c';bandDesc='Zona naranja — Caro. Zona de distribución gradual según el rainbow clásico.';}
-    else if(ratio<2.5){band=7;bandColor='#dc2626';bandDesc='Zona roja — Muy caro. Históricamente zona de techo de mercado.';}
-    else{band=8;bandColor='#7c3aed';bandDesc='Zona morada — Máximo histórico de valoración. Euforia extrema.';}
-    OC.rainbow={fairValue:Math.round(fairValue),ratio,band,bandColor,bandDesc,days:Math.round(days)};
-  }catch(e){logErr('Rainbow',e);}
+
 
   // ── Whale Activity proxy (wallets grandes via blockchain.info)
   try{
@@ -4922,19 +4899,10 @@ function factorsMacro(dom,fg){
       else{lightningScore=0.01;lightningDesc='Lightning: '+capacityBTC.toFixed(0)+' BTC. Red aún en fase inicial de adopción.';}
     }else{lightningScore=0.02;lightningDesc='Lightning Network: cargando datos de mempool.space...';}
   
-    // ── Rainbow Chart position
-    let rainbowScore=0,rainbowDesc='';
-    if(OC.rainbow){
-      const{ratio,band,bandDesc,fairValue}=OC.rainbow;
-      rainbowDesc='Rainbow Chart — Fair value histórico: $'+fairValue.toLocaleString()+' ('+ratio.toFixed(2)+'x). '+bandDesc;
-      if(band<=2){rainbowScore=0.15;}
-      else if(band===3){rainbowScore=0.09;}
-      else if(band===4){rainbowScore=0.04;}
-      else if(band===5){rainbowScore=-0.02;}
-      else if(band===6){rainbowScore=-0.08;}
-      else if(band===7){rainbowScore=-0.13;}
-      else{rainbowScore=-0.18;}
-    }else{rainbowScore=0;rainbowDesc='Rainbow Chart: calculando posición histórica...';}
+    // El Rainbow Chart ja no puntua: era la mateixa valoracio que el Power Law
+    // (factor 'Power Law (valoración)') pero amb els parametres vells a=5,84 i
+    // b=-17,01, que a aquesta alçada donen un valor just de 803 bilions de
+    // dolars. La banda sortia sempre la 1 i el factor era un +0,15 fix.
   
     // ── Whale Activity
     let whaleScore=0,whaleDesc='';
@@ -4972,7 +4940,7 @@ function factorsMacro(dom,fg){
       else{trendsScore=0.12;}  // nadie habla de BTC = fondo
     }else{trendsScore=0.02;trendsDesc='Interés retail: calculando proxy...';}
   
-  return{halvingScore,halvingDesc,institutionalScore,macroScore,fgScore,fgDesc,domScore,domDesc,regulationScore,riskScore,m2Score,soprScore,mvrvScore,ssrScore,puellScore,lsScore,dxyScore,lightningScore,rainbowScore,whaleScore,etfScore,trendsScore,institutionalDesc,macroDesc,regulationDesc,riskDesc,m2Desc,soprDesc,mvrvDesc,ssrDesc,puellDesc,lsDesc,dxyDesc,lightningDesc,rainbowDesc,whaleDesc,etfDesc,trendsDesc};
+  return{halvingScore,halvingDesc,institutionalScore,macroScore,fgScore,fgDesc,domScore,domDesc,regulationScore,riskScore,m2Score,soprScore,mvrvScore,ssrScore,puellScore,lsScore,dxyScore,lightningScore,whaleScore,etfScore,trendsScore,institutionalDesc,macroDesc,regulationDesc,riskDesc,m2Desc,soprDesc,mvrvDesc,ssrDesc,puellDesc,lsDesc,dxyDesc,lightningDesc,whaleDesc,etfDesc,trendsDesc};
 }
 function calcForecast(currentPrice){
   const ta=analyze();
@@ -5155,7 +5123,7 @@ function calcForecast(currentPrice){
     else if(spCorr<0.3&&goldCorr>0.5){corrScore=0.04;corrDesc='BTC desacoplado del S&P500. Correlando más con oro (r='+goldCorr.toFixed(2)+') — comportamiento reserva de valor.';}
     else{corrScore=0.01;corrDesc='Correlaciones mixtas (S&P r='+spCorr.toFixed(2)+', Oro r='+goldCorr.toFixed(2)+'). Sin señal clara.';}
   } else { corrScore=0.01; corrDesc='Correlación S&P/Oro: visita la pestaña Correlación para cargar estos datos.'; }
-  const{halvingScore,halvingDesc,institutionalScore,macroScore,fgScore,fgDesc,domScore,domDesc,regulationScore,riskScore,m2Score,soprScore,mvrvScore,ssrScore,puellScore,lsScore,dxyScore,lightningScore,rainbowScore,whaleScore,etfScore,trendsScore,institutionalDesc,macroDesc,regulationDesc,riskDesc,m2Desc,soprDesc,mvrvDesc,ssrDesc,puellDesc,lsDesc,dxyDesc,lightningDesc,rainbowDesc,whaleDesc,etfDesc,trendsDesc}=factorsMacro(dom,fg);
+  const{halvingScore,halvingDesc,institutionalScore,macroScore,fgScore,fgDesc,domScore,domDesc,regulationScore,riskScore,m2Score,soprScore,mvrvScore,ssrScore,puellScore,lsScore,dxyScore,lightningScore,whaleScore,etfScore,trendsScore,institutionalDesc,macroDesc,regulationDesc,riskDesc,m2Desc,soprDesc,mvrvDesc,ssrDesc,puellDesc,lsDesc,dxyDesc,lightningDesc,whaleDesc,etfDesc,trendsDesc}=factorsMacro(dom,fg);
   // ── Valoració estructural: posició dins el corredor Power Law ──
   // Abans això era un Stock-to-Flow que interpolava cap a un objectiu de cicle de
   // 300.000 USD escrit a mà. Ara fa servir l'únic model de valoració de l'app.
@@ -5195,7 +5163,7 @@ function calcForecast(currentPrice){
   const taTotal     = momentumAdj + trendAdj + priceAdj;
 
   const onChainTotal=hashrateScore+addressScore+volumeScore+oiScore+frScore+netflowScore+soprScore+mvrvScore+ssrScore+puellScore+lsScore+whaleScore+lightningScore;
-  const macroTotal=halvingScore+institutionalScore+macroScore+fgScore+domScore+regulationScore+riskScore+corrScore+m2Score+dxyScore+etfScore+trendsScore+rainbowScore+s2fScore+seasonScore;
+  const macroTotal=halvingScore+institutionalScore+macroScore+fgScore+domScore+regulationScore+riskScore+corrScore+m2Score+dxyScore+etfScore+trendsScore+s2fScore+seasonScore;
 
   // ── MEJORA 1: Detectar régimen de mercado y ajustar pesos dinámicamente
   // ── Règim: l'estructura setmanal de màxims i mínims mana ──
@@ -5332,7 +5300,6 @@ function calcForecast(currentPrice){
     {group:'🌐 Macro/Ciclo',name:'DXY (Índice del dólar)',score:dxyScore,desc:dxyDesc},
     {group:'🌐 Macro/Ciclo',name:'ETF Flows institucionales',score:etfScore,desc:etfDesc},
     {group:'🌐 Macro/Ciclo',name:'Interés retail / FOMO',score:trendsScore,desc:trendsDesc},
-    {group:'🌐 Macro/Ciclo',name:'Rainbow Chart (valoración)',score:rainbowScore,desc:rainbowDesc},
     {group:'⛓️ On-chain & Futuros',name:'Whale Activity (ballenas)',score:whaleScore,desc:whaleDesc},
     {group:'⛓️ On-chain & Futuros',name:'Lightning Network',score:lightningScore,desc:lightningDesc},
     {group:'🌐 Macro/Ciclo',name:'Power Law (valoración)',score:s2fScore,desc:s2fDesc},
@@ -5822,7 +5789,7 @@ function renderForecast(){
   const blocks=[
     {l:'Técnico',s:taTotal,w:wTA,i:'📐',tip:'RSI, Stoch RSI, MACD, OBV, ADX, Bollinger y SMA.'},
     {l:'On-chain',s:onChainTotal,w:wOC,i:'⛓️',tip:'Hashrate, direcciones, volumen, netflow, OI, Funding Rate, SOPR, MVRV-Z, SSR y Puell Multiple.'},
-    {l:'Macro',s:macroTotal,w:wMacro,i:'🌐',tip:'Ciclo halving, flujos ETF, Fear & Greed, dominancia, S&P500/Oro, M2, DXY, Rainbow Chart e interés retail.'}
+    {l:'Macro',s:macroTotal,w:wMacro,i:'🌐',tip:'Ciclo halving, flujos ETF, Fear & Greed, dominancia, S&P500/Oro, M2, DXY, Power Law e interés retail.'}
   ];
   // Detall del càlcul plegat: són dades de context, no el titular.
   const detailsHTML='<details style="margin-top:8px">'
@@ -6333,7 +6300,7 @@ function showOnboarding(){
     {i:'📰',n:tr.news||'Noticias',d:'Últimas noticias con sentimiento'},
     {i:'🔔',n:tr.alerts||'Alertas',d:'Notificaciones de precio personalizadas'},
     {i:'🌍',n:tr.macroglobal||'Macro & Global',d:'BTC vs S&P500/Oro, adopción, eventos'},
-    {i:'🔄',n:tr.cyclesTitle||'Cicles',d:'Rainbow Chart i comparador de cicles BTC'},
+    {i:'🔄',n:tr.cyclesTitle||'Cicles',d:'Power Law i comparador de cicles BTC'},
     {i:'🔮',n:tr.forecastTitle||'Previsió',d:'Model probabilístic, projecció ATH i prediccions'},
     {i:'📐',n:tr.dca||'DCA',d:'Calculadora de inversión periódica'},
   ];

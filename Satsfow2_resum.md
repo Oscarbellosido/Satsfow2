@@ -307,6 +307,14 @@ exponents separats per a sostres (4,369, R² 0,988) i terres (5,660, R² 0,999):
 terres pugen més de pressa, així que el corredor s'estreny (x3,7 avui, x2,7 el 2031).
 Els paràmetres antics (A=5,84, offset −17,01) donaven terra $14k i sostre $1,4M.
 
+Aquests paràmetres encara vivien en un segon lloc: `OC.rainbow`, que puntuava com a
+factor macro amb el nom "Rainbow Chart (valoración)". A banda de duplicar la mateixa
+valoració que el Power Law, **la fórmula estava trencada**: a desembre de 2026
+donava un valor just de **$803.150.272.711.730**, de manera que la banda sortia
+sempre la 1 i el factor era un **+0,15 fix** que no mesurava res — i sortia escrit a
+la pantalla, sota "⚡ SEÑALES EXTREMAS HOY". Fora. Amb les mateixes dades, el
+`netScore` baixa 0,06 (el +0,15 fantasma × `wMacro` 0,4); els factors passen de 36 a 35.
+
 ### Projecció de preus (`projectaHoritzo`)
 Una sola funció calcula els escenaris bear/base/bull, els percentatges i les
 probabilitats de cada horitzó. **N'hi havia dues còpies divergides**:
