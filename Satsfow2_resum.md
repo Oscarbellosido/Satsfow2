@@ -125,6 +125,8 @@ index.html          — App SPA completa (~5000 línies, tot-en-un)
 manifest.json       — Config PWA
 sw.js               — Service Worker (cache offline + alertes push)
 data/etf-flows.json — Fallback estàtic ETF
+lib/                — Biblioteques: Leaflet, topojson-client, world-atlas i TensorFlow.js
+                      (còpies exactes de npm, amb la versió al nom de la carpeta)
 scripts/
   etf-worker.js     — Cloudflare Worker ETF (font principal de dades ETF)
   wrangler-etf.toml — Config wrangler per al Worker ETF
@@ -156,6 +158,21 @@ scripts/
 - **No hi ha metes de cache-busting**: els `no-cache/no-store`, `pragma` i `expires`
   es van treure perquè lluitaven contra el propi service worker.
 - ⚠️ `CACHE_VERSION` a `sw.js` es puja a mà.
+- De `lib/`, només Leaflet es desa en instal·lar l'app; el mapa del món i TensorFlow.js
+  es desen la primera vegada que es fan servir, i després també van sense connexió.
+
+---
+
+## Codi i textos de fora
+- **La pàgina no carrega codi d'altres webs**: fins al desembre del 2026 el mapa, el mapa
+  del món i TensorFlow.js venien d'unpkg i jsDelivr. Ara són a `lib/`, i la
+  `Content-Security-Policy` del començament d'`index.html` bloqueja qualsevol altre
+  codi de fora. Si s'hi afegeix una biblioteca, ha d'anar a `lib/`.
+- La política porta `'unsafe-eval'` perquè TensorFlow.js el necessita per carregar-se:
+  sense, `ML.lastError` queda a `tf_load_fail`.
+- **Tot text que arriba de fora es pinta amb `escHtml()`** (titulars, enllaços, noms de
+  caixers d'OpenStreetMap, dades d'ETF), i dels titulars només se'n vol el text
+  (`nomesText()`). Abans, un titular o un nom amb codi a dins s'executava a l'app.
 
 ---
 
@@ -220,7 +237,7 @@ de res i no se n'assabentava ningú.
 ## Tecnologies
 - HTML5 + CSS3 + JavaScript pur (sense framework ni build step)
 - Cloudflare Workers (edge functions) + KV storage
-- Leaflet.js (mapes ATM)
+- Leaflet.js (mapes ATM), topojson-client + world-atlas (mapa del món) i TensorFlow.js (ML), tots a `lib/`
 - GitHub Pages (hosting estàtic)
 
 ---

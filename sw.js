@@ -1,15 +1,16 @@
 // ─── SatsFlow Service Worker ─────────────────────────────────────────────────
 // Versión del caché — cambia este número para forzar actualización
-const CACHE_VERSION = 'Satsfow2-v83';
+const CACHE_VERSION = 'Satsfow2-v84';
 const CACHE_API     = 'Satsfow2-api-v1';
 const CACHE_ASSETS  = [
   './',
   './index.html',
   './manifest.json',
   './style.css',
-  // Leaflet (mapa de Cajeros) — necessari per funcionar offline
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+  // Leaflet (mapa de Cajeros) — necessari per funcionar offline. La resta de lib/
+  // (mapa del món i TensorFlow) es desa la primera vegada que es fa servir.
+  './lib/leaflet-1.9.4/leaflet.css',
+  './lib/leaflet-1.9.4/leaflet.js'
 ];
 
 // APIs que aprofiten cache stale-while-revalidate (TTL 60s).
